@@ -5,6 +5,7 @@ import me.teble.xposed.autodaily.config.PACKAGE_NAME_QQ
 import me.teble.xposed.autodaily.config.PACKAGE_NAME_TIM
 
 object WakeProtocol {
+    /** 宿主与守护现有的通信方式不再兼容时才递增。 */
     const val VERSION = 6
     const val AUTHORITY = BuildConfig.APPLICATION_ID + ".hostbridge"
     const val WAKE_PATH = "/xautodaily/wake"

@@ -213,7 +213,7 @@ object HostDaemonClient {
         session = connected
         sessionInfo = confirmed
         incompatibleSession = null
-        DaemonVersionNotice.connected(confirmed)
+        DaemonVersionNotice.connected()
         TaskSchedulePublisher.connectionChanged()
         LogUtil.i("任务守护连接成功 pid=${Process.myPid()} ready=${confirmed.getBoolean("hostReady")} " +
             "daemonPid=${confirmed.getInt("daemonPid")} instance=$instance session=${confirmed.getString("sessionId")}")

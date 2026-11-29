@@ -19,50 +19,65 @@ import me.teble.xposed.autodaily.utils.LogUtil
 import java.lang.ref.WeakReference
 
 /**
- * 将握手中发现的版本差异提示给前台宿主。同一次不匹配只记录一次，连接恢复后清除提示。
+ * 在宿主前台提示持续的协议不兼容。成功接入兼容的守护后清除提示记录。
  */
 internal object DaemonVersionNotice : Application.ActivityLifecycleCallbacks {
     private val main = Handler(Looper.getMainLooper())
     private var foreground = WeakReference<Activity>(null)
-    private var details: String? = null
-    private var restartHost = false
-    private var acknowledged = false
+    private var reportedProtocol: Int? = null
+    private var pendingProtocol: Int? = null
     private var dialog: AlertDialog? = null
-
-    fun protocolMismatch(version: Int) {
-        update("宿主协议 ${WakeProtocol.VERSION}，守护协议 $version", version > WakeProtocol.VERSION)
+    private val confirmProtocol = Runnable {
+        val version = pendingProtocol
+        pendingProtocol = null
+        if (version != null && !HostDaemonClient.isConnected) update(version)
     }
 
-    fun connected(info: Bundle) {
-        val code = info.getInt("daemonVersionCode")
-        val name = info.getString("daemonVersionName")
-        if (code > 0 && (code != BuildConfig.VERSION_CODE || (name != null && name != BuildConfig.VERSION_NAME))) {
-            update("宿主模块 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})，守护模块 ${name.orEmpty()} ($code)",
-                code > BuildConfig.VERSION_CODE)
-        } else {
-            update(null, false)
+    /** 从第一条不兼容的交接消息起等待一个握手周期，期间仍可接入当前版本的守护。 */
+    fun protocolMismatch(version: Int) {
+        main.post {
+            if (pendingProtocol == null) {
+                if (reportedProtocol == version) return@post
+                main.postDelayed(confirmProtocol, WakeProtocol.BOOTSTRAP_MS)
+            }
+            pendingProtocol = version
         }
     }
 
-    private fun update(newDetails: String?, shouldRestartHost: Boolean) {
+    fun connected() {
         main.post {
-            if (details == newDetails) return@post
-            details = newDetails
-            restartHost = shouldRestartHost
-            acknowledged = false
-            dialog?.dismiss()
-            dialog = null
-            if (newDetails != null) {
-                LogUtil.w("任务守护版本不匹配，$newDetails")
-                showIfNeeded()
-            }
+            main.removeCallbacks(confirmProtocol)
+            pendingProtocol = null
+            update(null)
+        }
+    }
+
+    private fun protocolDetails(version: Int) = "宿主协议 ${WakeProtocol.VERSION}，守护协议 $version"
+
+    private fun update(version: Int?) {
+        if (version == null && ConfUnit.acknowledgedDaemonMismatch != null) {
+            ConfUnit.acknowledgedDaemonMismatch = null
+        }
+        if (reportedProtocol == version) return
+        reportedProtocol = version
+        dialog?.dismiss()
+        dialog = null
+        if (version != null) {
+            LogUtil.w("任务守护版本不匹配，${protocolDetails(version)}")
+            showIfNeeded()
         }
     }
 
     private fun showIfNeeded() {
+        val version = reportedProtocol ?: return
         val activity = foreground.get() ?: return
-        if (details == null || acknowledged || dialog != null || activity.isFinishing || activity.isDestroyed) return
-        val message = if (restartHost) {
+        if (dialog != null || activity.isFinishing || activity.isDestroyed) return
+        val details = protocolDetails(version)
+        if (ConfUnit.acknowledgedDaemonMismatch == details) return
+        fun acknowledge() {
+            if (reportedProtocol == version) ConfUnit.acknowledgedDaemonMismatch = details
+        }
+        val message = if (version > WakeProtocol.VERSION) {
             "请重启 ${hostAppName} 以加载新版模块。你也可以打开 XAutoDaily 查看任务守护状态。"
         } else {
             "请打开 XAutoDaily，让任务守护加载新版本。"
@@ -75,19 +90,18 @@ internal object DaemonVersionNotice : Application.ActivityLifecycleCallbacks {
             android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
         }
         val notice = AlertDialog.Builder(activity, dialogTheme)
-            .setTitle("XAutoDaily 任务守护版本不一致")
+            .setTitle("XAutoDaily 任务守护版本不兼容")
             .setMessage(message)
             .setPositiveButton("打开 XAutoDaily") { _, _ ->
-                acknowledged = true
                 val intent = Intent(Intent.ACTION_MAIN)
                     .setClassName(BuildConfig.APPLICATION_ID, MainActivity::class.java.name)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                runCatching { activity.startActivity(intent) }.onFailure {
-                    ToastUtil.send("请从系统应用列表打开 XAutoDaily")
-                }
+                runCatching { activity.startActivity(intent) }
+                    .onSuccess { acknowledge() }
+                    .onFailure { ToastUtil.send(activity, "请从系统应用列表打开 XAutoDaily") }
             }
-            .setNegativeButton("稍后") { _, _ -> acknowledged = true }
-            .setOnCancelListener { acknowledged = true }
+            .setNegativeButton("知道了") { _, _ -> acknowledge() }
+            .setOnCancelListener { acknowledge() }
             .create()
         notice.setOwnerActivity(activity)
         val configurationListener = object : ComponentCallbacks {
