@@ -75,9 +75,9 @@ class MobileQQServiceBridge private constructor(
         }
     }
 
-    fun sendReq(toServiceMsg: ToServiceMsg, servletClass: Class<out MSFServlet>) {
-        toServiceMsg.extraData.putBoolean("req_pb_protocol_flag", true) // qq <= 8.9.8
-        toServiceMsg.attributes["req_pb_protocol_flag"] = true // qq >= 8.9.10
+    fun sendReq(toServiceMsg: ToServiceMsg, servletClass: Class<out MSFServlet>, usePb: Boolean = true) {
+        toServiceMsg.extraData.putBoolean("req_pb_protocol_flag", usePb) // qq <= 8.9.8
+        toServiceMsg.attributes["req_pb_protocol_flag"] = usePb // qq >= 8.9.10
         if (requestMethod.parameterTypes.size == 2) {
             MethodHandleUtil.invokeSpecial<Unit>(service, requestMethod, toServiceMsg, servletClass)
         } else {

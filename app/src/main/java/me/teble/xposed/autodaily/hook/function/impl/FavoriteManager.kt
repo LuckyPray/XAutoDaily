@@ -39,7 +39,7 @@ open class FavoriteManager : BaseFunction(
             extraData.putInt("iCount", count)
             extraData.putInt("from", 0)
         }
-        service.sendReq(toServiceMsg, FavoriteServlet::class.java)
+        service.sendReq(toServiceMsg, FavoriteServlet::class.java, usePb = false)
         return toServiceMsg.appSeq
     }
 
@@ -120,7 +120,7 @@ open class FavoriteManager : BaseFunction(
             extraData.putLong("nextMid", (page - 1L) * pageSize)
             extraData.putInt("pageSize", pageSize)
         }
-        service.sendReq(toServiceMsg, FavoriteServlet::class.java)
+        service.sendReq(toServiceMsg, FavoriteServlet::class.java, usePb = false)
         return toServiceMsg.appSeq
     }
 }
