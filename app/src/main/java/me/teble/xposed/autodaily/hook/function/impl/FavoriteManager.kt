@@ -1,13 +1,11 @@
 package me.teble.xposed.autodaily.hook.function.impl
 
 import cn.hutool.core.date.DateUtil
-import com.tencent.qphone.base.remote.FromServiceMsg
 import com.tencent.qphone.base.remote.ToServiceMsg
 import me.teble.xposed.autodaily.hook.bridge.MobileQQServiceBridge
 import me.teble.xposed.autodaily.hook.function.base.BaseFunction
-import me.teble.xposed.autodaily.hook.inject.ServletPool.favoriteServlet
 import me.teble.xposed.autodaily.hook.inject.servlets.FavoriteServlet
-import me.teble.xposed.autodaily.hook.utils.QApplicationUtil.appInterface
+import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil.currentUin
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.task.model.VoterInfo
@@ -20,71 +18,48 @@ open class FavoriteManager : BaseFunction(
     TAG = "FavoriteManager"
 ) {
 
-    private lateinit var service: MobileQQServiceBridge
+    override fun init() = Unit
 
-    override fun init() {
-        service = MobileQQServiceBridge.resolve(appInterface)
-    }
-
-    private fun favorite(targetUin: Long, count: Int = 20): Int {
-        val toServiceMsg = ToServiceMsg(
+    private fun favoriteRequest(targetUin: Long, count: Int): ToServiceMsg {
+        return ToServiceMsg(
             "mobileqq.service", "$currentUin", "VisitorSvc.ReqFavorite"
         ).apply {
-            appSeq = favoriteServlet.generateSeq()
             timeout = 1000L
             extraData.putLong("selfUin", currentUin)
             extraData.putLong("targetUin", targetUin)
             extraData.putByteArray("vCookies", null)
-            extraData.putInt("favoriteSource", 66) // 好友1 陌生人66 陌生人能突破非会员10次上限
+            extraData.putInt("favoriteSource", 66) // 好友1 陌生人66
             extraData.putInt("iCount", count)
             extraData.putInt("from", 0)
         }
-        service.sendReq(toServiceMsg, FavoriteServlet::class.java, usePb = false)
-        return toServiceMsg.appSeq
     }
 
     open fun syncFavorite(targetUin: Long, count: Int = 20): Boolean {
         LogUtil.i("favorite -> $targetUin count: $count")
-        val seq = favorite(targetUin, count)
-        val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < 10_000) {
-            Thread.sleep(120)
-            val fromServiceMsg = favoriteServlet.getReceiveAndRemove(seq) ?: continue
-            return fromServiceMsg.isSuccess
-        }
-        LogUtil.i("执行点赞 $targetUin count: $count 超时")
-        throw TaskTimeoutException("执行点赞 $targetUin count: $count 超时")
+        val service = MobileQQServiceBridge.resolve(QApplicationUtil.requireAccount())
+        val response = service.awaitResponse(favoriteRequest(targetUin, count), FavoriteServlet::class.java, 10_000L, usePb = false)
+            ?: throw TaskTimeoutException("执行点赞 $targetUin count: $count 超时")
+        return response.isSuccess
     }
 
     open fun syncGetVoterList(page: Int, pageSize: Int): List<VoterInfo>? {
         LogUtil.i("正在获取点赞列表 page: $page, pageSize: $pageSize")
-        val seq = getVoterList(page, pageSize)
-        val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < 10_000) {
-            Thread.sleep(120)
-            val fromServiceMsg = favoriteServlet.getReceiveAndRemove(seq) ?: continue
-            val toServiceMsg = fromServiceMsg.attributes[FromServiceMsg::class.java.simpleName] as ToServiceMsg
-            service.decodeResp(toServiceMsg, fromServiceMsg)
-            val v = fromServiceMsg.getAttribute("result")
-            val list = v?.fieldValue("vVoterInfos") as List<*>?
-            LogUtil.d("list -> $list")
-            return mutableListOf<VoterInfo>().apply {
-                list?.forEach {
-                    val lTime = it?.fieldValue("lTime") as Int
-                    val lEctID = it.fieldValue("lEctID") as Long
-                    val bTodayVotedCnt = it.fieldValue("bTodayVotedCnt") as Short
-                    val bVoteCnt = it.fieldValue("bVoteCnt") as Short
-                    val bAvailableCnt = it.fieldValue("bAvailableCnt") as Short
-                    add(
-                        VoterInfo(
-                            lEctID, lTime, bVoteCnt, bTodayVotedCnt, bAvailableCnt
-                        )
-                    )
-                }
-            }
+        val service = MobileQQServiceBridge.resolve(QApplicationUtil.requireAccount())
+        val request = voterListRequest(page, pageSize)
+        val response = service.awaitResponse(request, FavoriteServlet::class.java, 10_000L, usePb = false)
+            ?: throw TaskTimeoutException("获取点赞列表超时")
+        service.decodeResp(request, response)
+        val result = response.getAttribute("result")
+        val list = result?.fieldValue("vVoterInfos") as List<*>?
+        return list.orEmpty().map {
+            VoterInfo(
+                it!!.fieldValue("lEctID") as Long,
+                it.fieldValue("lTime") as Int,
+                it.fieldValue("bVoteCnt") as Short,
+                it.fieldValue("bTodayVotedCnt") as Short,
+                it.fieldValue("bAvailableCnt") as Short,
+            )
         }
-        LogUtil.w("获取点赞列表超时")
-        throw TaskTimeoutException("获取点赞列表超时")
     }
 
     open fun getAllVoter(maxPage: Int, maxDays: Int = 2): List<VoterInfo> {
@@ -109,18 +84,15 @@ open class FavoriteManager : BaseFunction(
         return mutableList
     }
 
-    private fun getVoterList(page: Int, pageSize: Int): Int {
-        val toServiceMsg = ToServiceMsg(
+    private fun voterListRequest(page: Int, pageSize: Int): ToServiceMsg {
+        return ToServiceMsg(
             "mobileqq.service", "$currentUin", "VisitorSvc.ReqGetVoterList"
         ).apply {
-            appSeq = favoriteServlet.generateSeq()
             timeout = 10000L
             extraData.putLong("selfUin", currentUin)
             extraData.putLong("targetUin", currentUin)
             extraData.putLong("nextMid", (page - 1L) * pageSize)
             extraData.putInt("pageSize", pageSize)
         }
-        service.sendReq(toServiceMsg, FavoriteServlet::class.java, usePb = false)
-        return toServiceMsg.appSeq
     }
 }

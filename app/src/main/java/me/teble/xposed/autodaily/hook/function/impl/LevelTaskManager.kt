@@ -5,7 +5,6 @@ import com.tencent.qphone.base.remote.FromServiceMsg
 import com.tencent.qphone.base.remote.ToServiceMsg
 import me.teble.xposed.autodaily.hook.bridge.MobileQQServiceBridge
 import me.teble.xposed.autodaily.hook.function.base.BaseFunction
-import me.teble.xposed.autodaily.hook.inject.ServletPool.levelTaskServlet
 import me.teble.xposed.autodaily.hook.inject.servlets.LevelTaskServlet
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9379
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9d3c
@@ -13,7 +12,7 @@ import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9de7
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e99
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e9a
 import me.teble.xposed.autodaily.hook.utils.OidbUtil
-import me.teble.xposed.autodaily.hook.utils.QApplicationUtil.appInterface
+import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.utils.LogUtil
 import tencent.im.oidb.oidb_sso.OIDBSSOPkg
@@ -22,25 +21,16 @@ open class LevelTaskManager : BaseFunction(
     TAG = "LevelTaskManager"
 ) {
 
-    private lateinit var service: MobileQQServiceBridge
+    override fun init() = Unit
 
-    override fun init() {
-        service = MobileQQServiceBridge.resolve(appInterface)
-    }
-
+    /** 发送和接收使用同一登录会话，切号前的回包不参与新账号的任务结算。 */
     private fun syncRequest(toServiceMsg: ToServiceMsg, taskName: String): FromServiceMsg {
-        toServiceMsg.appSeq = levelTaskServlet.generateSeq()
+        val service = MobileQQServiceBridge.resolve(QApplicationUtil.requireAccount())
         toServiceMsg.timeout = 10_000L
-        service.sendReq(toServiceMsg, LevelTaskServlet::class.java)
-        val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < 10_000L) {
-            Thread.sleep(120)
-            val fromServiceMsg = levelTaskServlet.getReceiveAndRemove(toServiceMsg.appSeq) ?: continue
-            service.decodeResp(toServiceMsg, fromServiceMsg)
-            return fromServiceMsg
-        }
-        LogUtil.i("$taskName: 超时")
-        throw TaskTimeoutException("$taskName: 超时")
+        val response = service.awaitResponse(toServiceMsg, LevelTaskServlet::class.java, toServiceMsg.timeout)
+            ?: throw TaskTimeoutException("$taskName: 超时")
+        service.decodeResp(toServiceMsg, response)
+        return response
     }
 
     private fun syncOidbRequest(

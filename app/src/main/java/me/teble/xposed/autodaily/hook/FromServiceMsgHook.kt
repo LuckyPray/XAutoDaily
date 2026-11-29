@@ -7,10 +7,10 @@ import com.tencent.qphone.base.remote.ToServiceMsg
 import me.teble.xposed.autodaily.hook.annotation.MethodHook
 import me.teble.xposed.autodaily.hook.base.BaseHook
 import me.teble.xposed.autodaily.hook.base.ProcUtil
-import me.teble.xposed.autodaily.hook.utils.ServiceMsgParseUtil
-import me.teble.xposed.autodaily.task.model.VoterInfo
-import me.teble.xposed.autodaily.utils.fieldValue
+import me.teble.xposed.autodaily.hook.utils.PendingResponses
+import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import mqq.app.MainService
+import java.util.UUID
 
 class FromServiceMsgHook : BaseHook() {
 
@@ -21,67 +21,29 @@ class FromServiceMsgHook : BaseHook() {
         get() = true
 
     companion object {
-        val resMap = HashMap<String, Any?>(5)
+        private val replies = PendingResponses()
+        private val requestKey = "xautodaily.request.${UUID.randomUUID()}"
+
+        /** 标记由模块发起的本地请求，保留宿主原有的业务序号。 */
+        internal fun awaitReply(request: ToServiceMsg): FromServiceMsg? =
+            replies.await(QApplicationUtil.requireAccount(), request, 10_000L) { sequence ->
+                request.extraData.putInt(requestKey, sequence)
+                QApplicationUtil.send(request)
+            }
+
+        internal fun acceptReply(request: ToServiceMsg, response: FromServiceMsg) {
+            val extras = request.extraData ?: return
+            if (!extras.containsKey(requestKey) || response.serviceCmd != request.serviceCmd) return
+            replies.complete(extras.getInt(requestKey), request, response)
+        }
     }
 
     @MethodHook("服务消息拦截")
     private fun fromServiceMsgHook() {
         findAllMethods(MainService::class.java) { name == "receiveMessageFromMSF" }.hookAfter { param ->
-            val toServiceMsg = param.args[0] as? ToServiceMsg ?: return@hookAfter
-            if (toServiceMsg.timeout != 9999L) return@hookAfter
-
-            val fromServiceMsg = param.args[1] as FromServiceMsg
-            when (fromServiceMsg.serviceCmd) {
-                "CertifiedAccountSvc.certified_account_write.SendMenuEvent" -> {
-//                            ToastUtil.send("QQ会员公众号签到成功")
-//                            logd("QQ会员公众号: 签到成功")
-                }
-                "LightAppSvc.mini_program_auth.GetCode" -> {
-                    val code = ServiceMsgParseUtil.parseLoginCode(fromServiceMsg)
-                    val id = "syncGetLoginCode"
-                    if (resMap.containsKey(id)) {
-                        resMap[id] = code
-                    }
-                }
-                // 点赞
-//                        "VisitorSvc.ReqFavorite" -> {
-//                            if (app)
-//                        }
-                // 群签到
-//                        "OidbSvc.0xeb7" -> {
-//                            logd(fromServiceMsg.toString())
-//                            logd(fromServiceMsg.extraData.getExtras().toString())
-//                        }
-                "LightAppSvc.mini_user_info.GetProfile" -> {
-                    val res = ServiceMsgParseUtil.parseProfile(fromServiceMsg)
-                    val id = "syncGetProfile"
-                    if (resMap.containsKey(id)) {
-                        resMap[id] = res
-                    }
-                }
-                "VisitorSvc.ReqGetVoterList" -> {
-                    val v = fromServiceMsg.getAttribute("result")
-                    val list = v?.fieldValue("vVoterInfos") as List<*>?
-                    val res = mutableListOf<VoterInfo>().apply {
-                        list?.forEach {
-                            val lTime = it?.fieldValue("lTime") as Int
-                            val lEctID = it.fieldValue("lEctID") as Long
-                            val bTodayVotedCnt = it.fieldValue("bTodayVotedCnt") as Short
-                            val bVoteCnt = it.fieldValue("bVoteCnt") as Short
-                            val bAvailableCnt = it.fieldValue("bAvailableCnt") as Short
-                            add(
-                                VoterInfo(
-                                    lEctID, lTime, bVoteCnt, bTodayVotedCnt, bAvailableCnt
-                                )
-                            )
-                        }
-                    }
-                    val id = "syncGetVoterList"
-                    if (resMap.containsKey(id)) {
-                        resMap[id] = res
-                    }
-                }
-            }
+            val request = param.args[0] as? ToServiceMsg ?: return@hookAfter
+            val response = param.args[1] as? FromServiceMsg ?: return@hookAfter
+            acceptReply(request, response)
         }
     }
 }

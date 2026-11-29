@@ -1,18 +1,18 @@
 package me.teble.xposed.autodaily.hook.function.impl
 
 import android.content.Intent
+import com.tencent.qphone.base.remote.ToServiceMsg
 import me.teble.xposed.autodaily.config.GetProfileRequest
 import me.teble.xposed.autodaily.config.MiniAppGetProfileServlet
 import me.teble.xposed.autodaily.config.MsfService
 import me.teble.xposed.autodaily.hook.FromServiceMsgHook
 import me.teble.xposed.autodaily.hook.base.load
 import me.teble.xposed.autodaily.hook.function.base.BaseFunction
-import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil.currentUin
+import me.teble.xposed.autodaily.hook.utils.ServiceMsgParseUtil
 import me.teble.xposed.autodaily.hook.utils.WupUtil
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.task.model.MiniProfile
-import me.teble.xposed.autodaily.utils.LogUtil
 import me.teble.xposed.autodaily.utils.invokeAs
 import me.teble.xposed.autodaily.utils.new
 import mqq.app.Packet
@@ -31,23 +31,12 @@ open class MiniProfileManager : BaseFunction(
     }
 
     open fun syncGetProfile(miniAppId: String): MiniProfile {
-        val startTime = System.currentTimeMillis()
-        val id = "syncGetProfile"
-        FromServiceMsgHook.resMap[id] = null
-        sendGetProfileRequest(miniAppId)
-        while (System.currentTimeMillis() - startTime < 10_000) {
-            Thread.sleep(120)
-            val tmp = FromServiceMsgHook.resMap[id] as MiniProfile?
-            tmp?.let {
-                FromServiceMsgHook.resMap.remove(id)
-                return it
-            }
-        }
-        LogUtil.i("尝试小程序获取用户信息超时")
-        throw TaskTimeoutException("尝试小程序获取用户信息超时")
+        val response = FromServiceMsgHook.awaitReply(profileRequest(miniAppId))
+            ?: throw TaskTimeoutException("尝试小程序获取用户信息超时")
+        return ServiceMsgParseUtil.parseProfile(response)
     }
 
-    private fun sendGetProfileRequest(miniAppId: String) {
+    private fun profileRequest(miniAppId: String): ToServiceMsg {
         val packet = Packet::class.java.new("$currentUin")
         val miniAppGetProfileServlet = cMiniAppGetProfileServlet.new()
         val request = cGetProfileRequest.new(miniAppId, true, "en")
@@ -62,13 +51,11 @@ open class MiniProfileManager : BaseFunction(
             it.putSendData(WupUtil.encode(sendData!!))
             it.setTimeout(9999L)
         }
-        val toServiceMsg = packet.toMsg()
-        toServiceMsg.let {
+        return packet.toMsg().also {
             it.appId = 537064392
             it.appSeq = miniAppId.toInt()
             it.serviceName = MsfService
         }
-        QApplicationUtil.send(toServiceMsg)
     }
 
 }
