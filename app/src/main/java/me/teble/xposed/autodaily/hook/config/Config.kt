@@ -50,11 +50,9 @@ object Config {
 
     val accountConfig: ConfProxy
         get() {
-            return confProxyMap[currentUin] ?: let {
-                val currentConf =
-                    ConfProxy(MMKV.mmkvWithID("XASettings-${currentUin}", MMKV.MULTI_PROCESS_MODE))
-                confProxyMap[currentUin] = currentConf
-                currentConf
+            val uin = currentUin
+            return confProxyMap.computeIfAbsent(uin) {
+                ConfProxy(MMKV.mmkvWithID("XASettings-$it", MMKV.MULTI_PROCESS_MODE))
             }
         }
 

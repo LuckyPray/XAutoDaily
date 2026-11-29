@@ -12,6 +12,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import me.teble.xposed.autodaily.hook.base.moduleLoadInit
 import me.teble.xposed.autodaily.hook.notification.XANotification
+import me.teble.xposed.autodaily.hook.utils.HostAccountSession
+import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.hook.utils.ToastUtil
 import me.teble.xposed.autodaily.shizuku.HostDaemonClient
 import me.teble.xposed.autodaily.shizuku.WakeProtocol
@@ -27,11 +29,10 @@ import me.teble.xposed.autodaily.ui.errInfo
 import java.time.LocalDateTime
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture.runAsync
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -49,12 +50,16 @@ object TaskExecutor {
         HandlerThread("CoreServiceHookThread").apply { start() }
     }
     private val runtimeTasks = mutableSetOf<TaskGroup>()
-    private val running = AtomicBoolean(false)
-    val isRunning get() = running.get()
+    private data class Trigger(val account: HostAccountSession, val userExec: Boolean)
+    private class Run(val trigger: Trigger) {
+        val control = TaskRunControl(UUID.randomUUID().toString(), WakeProtocol.MAX_RUN_MS)
+    }
+
+    private val runLock = Any()
     @Volatile
-    private var activeControl: TaskRunControl? = null
-    @Volatile
-    private var activePool: ExecutorService? = null
+    private var active: Run? = null
+    private var pending: Trigger? = null
+    val isRunning get() = active != null
 
     val handler = object : Handler(handlerThread.looper) {
         override fun handleMessage(msg: Message) {
@@ -67,62 +72,108 @@ object TaskExecutor {
     }
 
     fun cancelRun(runId: String, reason: String) {
-        if (activeControl?.id == runId) cancelActiveRun(reason)
+        active?.control?.takeIf { it.id == runId }?.cancel(reason)
     }
 
     fun cancelActiveRun(reason: String) {
-        activeControl?.cancel(reason)
-        activePool?.shutdownNow()
+        active?.control?.cancel(reason)
     }
 
     fun runTasks(userExec: Boolean) {
         scope.launch(Dispatchers.IO) {
-            if (!running.compareAndSet(false, true)) {
-                if (userExec) ToastUtil.send("已有任务正在执行")
-                else LogUtil.w("自动检查被跳过：上一批任务仍在执行或尚未完成清理")
-                return@launch
-            }
-            val runId = UUID.randomUUID().toString()
-            val control = TaskRunControl(runId, WakeProtocol.MAX_RUN_MS)
-            activeControl = control
-            var protection: Job? = null
             try {
                 withTimeout(WakeProtocol.BOOTSTRAP_MS) { while (!moduleLoadInit) delay(200) }
-                if (!ConfUnit.globalEnable) {
-                    if (userExec) ToastUtil.send("未启用总开关，跳过执行")
+                val account = QApplicationUtil.refreshAccount()
+                if (account == null) {
+                    active?.control?.cancelIfAccountChanged()
+                    if (userExec) ToastUtil.send("宿主账号尚未就绪")
                     return@launch
                 }
-                executorTask(ConfigUtil.loadSaveConf(), control) {
-                    protection = HostDaemonClient.protect(runId)
-                    if (userExec) ToastUtil.send("开始执行签到") else LogUtil.i("定时执行 run=$runId")
-                }
+                submit(Trigger(account, userExec))
             } catch (e: Exception) {
-                control.cancel(e.message ?: "任务失败")
-                LogUtil.e(e, "本次任务已停止")
+                LogUtil.e(e, "准备签到失败")
                 if (userExec) ToastUtil.send("任务停止: ${e.message}", true)
-            } finally {
-                val remaining = activePool
-                activeControl = null
+            }
+        }
+    }
+
+    /** 只保留新账号实际收到的一次触发，同一会话的手动请求优先于定时检查。 */
+    private fun submit(trigger: Trigger) {
+        val previous = synchronized(runLock) {
+            if (QApplicationUtil.sessions.value !== trigger.account) return
+            val run = active
+            if (run == null) {
+                startLocked(trigger)
+                return
+            }
+            if (run.trigger.account !== trigger.account && (pending?.account !== trigger.account || trigger.userExec)) {
+                pending = trigger
+            }
+            run
+        }
+        if (previous.trigger.account !== trigger.account) {
+            previous.control.cancel(TaskRunControl.ACCOUNT_CHANGED)
+            if (trigger.userExec) ToastUtil.send("上一账号的签到结束后开始")
+        } else if (trigger.userExec) {
+            ToastUtil.send("已有任务正在执行")
+        } else {
+            LogUtil.w("自动检查被跳过：本账号已有任务正在执行")
+        }
+    }
+
+    /** 调用方持有 runLock，先登记批次再启动工作线程。 */
+    private fun startLocked(trigger: Trigger) {
+        val run = Run(trigger)
+        active = run
+        scope.launch(Dispatchers.IO) { executeRun(run) }
+    }
+
+    private suspend fun executeRun(run: Run) {
+        val (account, userExec) = run.trigger
+        val control = run.control
+        var protection: Job? = null
+        try {
+            control.withAccount(account) {
+                if (!ConfUnit.globalEnable) {
+                    if (userExec) ToastUtil.send("未启用总开关，跳过执行")
+                    return@withAccount
+                }
+                executorTask(ConfigUtil.loadSaveConf(), control) {
+                    protection = HostDaemonClient.protect(control.id)
+                    if (userExec) ToastUtil.send("开始执行签到") else LogUtil.i("定时执行 run=${control.id}")
+                }
+            }
+        } catch (e: Exception) {
+            control.cancel(e.message ?: "任务失败")
+            if (e is CancellationException) LogUtil.i("本次任务已停止：${e.message}")
+            else LogUtil.e(e, "本次任务已停止")
+            if (userExec) ToastUtil.send("任务停止: ${e.message}", true)
+        } finally {
+            try {
+                val remaining = control.workers
                 if (remaining != null && !remaining.isTerminated) {
                     protection?.cancel()
-                    // 等待无法中断的旧工作线程真正退出后，才允许下一批任务开始。
-                    scope.launch(Dispatchers.IO) {
-                        while (!remaining.awaitTermination(1, TimeUnit.SECONDS)) delay(100)
-                        activePool = null; running.set(false); TaskSchedulePublisher.afterRun()
-                    }
-                } else {
-                    activePool = null
-                    running.set(false)
-                    val publication = TaskSchedulePublisher.afterRun()
-                    val currentProtection = protection
+                    while (!remaining.awaitTermination(1, TimeUnit.SECONDS)) delay(100)
+                }
+                val publication = TaskSchedulePublisher.afterRun(account)
+                val currentProtection = protection
+                if (currentProtection != null && QApplicationUtil.sessions.value === account) {
                     scope.launch {
                         try {
-                            // 给最终计划同步预留有限时间，守护失去响应时仍释放保护并允许后续签到。
                             withTimeoutOrNull(3_000) { publication.join() }
                         } finally {
-                            currentProtection?.cancel()
+                            currentProtection.cancel()
                         }
                     }
+                    protection = null
+                }
+            } finally {
+                protection?.cancel()
+                synchronized(runLock) {
+                    active = null
+                    val next = pending
+                    pending = null
+                    if (next != null && next.account === QApplicationUtil.sessions.value) startLocked(next)
                 }
             }
         }
@@ -168,9 +219,9 @@ object TaskExecutor {
             "自动检查选择任务组 groups=${needExecGroups.joinToString(",") { it.id }} " +
                 "dueTasks=${dueTasks.take(20).joinToString(",")}"
         )
+        control.check()
         protect()
-        val threadPool = Executors.newFixedThreadPool(if (ConfUnit.usedThreadPool) 5 else 1)
-        activePool = threadPool
+        val threadPool = control.startWorkers(if (ConfUnit.usedThreadPool) 5 else 1)
         try {
             control.check()
             XANotification.start()
@@ -183,16 +234,18 @@ object TaskExecutor {
                                 .doFilter(mutableMapOf(), mutableListOf(), mutableMapOf())
                         }
                     } catch (e: Exception) {
-                        LogUtil.e(e)
+                        if (control.cancelled == null) LogUtil.e(e)
                     }
                 }
             }
             threadPool.shutdown()
             while (!threadPool.awaitTermination(1, TimeUnit.SECONDS)) control.check()
             control.check()
+        } catch (e: RejectedExecutionException) {
+            control.check()
+            throw e
         } finally {
-            control.cancel(control.cancelled ?: "本批任务已结束")
-            threadPool.shutdownNow()
+            control.cancel("本批任务已结束")
             threadPool.awaitTermination(5, TimeUnit.SECONDS)
             lock.withLock { runtimeTasks.removeAll(needExecGroups.toSet()) }
             XANotification.setContent("任务执行已结束", onGoing = false, isTask = true)

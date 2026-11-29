@@ -8,6 +8,7 @@ import me.teble.xposed.autodaily.task.request.model.TaskRequest
 import me.teble.xposed.autodaily.task.request.model.TaskResponse
 import me.teble.xposed.autodaily.task.util.EnvFormatUtil
 import me.teble.xposed.autodaily.utils.LogUtil
+import me.teble.xposed.autodaily.utils.TaskRunControl
 import me.teble.xposed.autodaily.utils.toJsonString
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -137,37 +138,31 @@ object HttpTaskReqUtil : ITaskReqUtil {
                 }
             }.build()
             LogUtil.d("开始执行请求")
-            val response = client.newCall(request).execute()
-            val responseBody: String
-            if (response.body?.contentType().toString() == "text/xml") {
-                val responseBytes = response.body?.bytes() ?: ByteArray(0)
-                var string = String(responseBytes)
-                if (string.contains("encoding=\"GBK\"")) {
-                    // fix xml default encoding is GBK
-                    string = String(responseBytes, Charset.forName("GBK"))
+            val call = client.newCall(request)
+            return TaskRunControl.withCancelHandler(call::cancel) {
+                call.execute().use { response ->
+                    val responseBody = if (response.body?.contentType().toString() == "text/xml") {
+                        val bytes = response.body?.bytes() ?: ByteArray(0)
+                        val xml = String(bytes)
+                        if (xml.contains("encoding=\"GBK\"")) String(bytes, Charset.forName("GBK")) else xml
+                    } else {
+                        response.body?.string().orEmpty()
+                    }
+                    LogUtil.d(
+                        """request ------------------------------------>
+                        |   method: ${request.method}
+                        |   url: ${request.url}
+                        |   headers: ***
+                        |   body: ${request.body?.bodyString()}
+                        |   response <------------------------------------
+                        |   code: ${response.code}
+                        |   headers: ***
+                        |   body: ${responseBody.substring(0, min(responseBody.length, 1000))}
+                        """.trimMargin()
+                    )
+                    TaskResponse(getHeadersText(response.headers.toMultimap()), responseBody, response.code)
                 }
-                responseBody = string
-            } else {
-                responseBody = response.body?.string() ?: ""
             }
-            val responseHeadersText = getHeadersText(response.headers.toMultimap())
-            LogUtil.d(
-                """request ------------------------------------>
-                |   method: ${request.method}
-                |   url: ${request.url}
-                |   headers: ***
-                |   body: ${request.body?.bodyString()}
-                |   response <------------------------------------
-                |   code: ${response.code}
-                |   headers: ***
-                |   body: ${responseBody.substring(0, min(responseBody.length, 1000))}
-                """.trimMargin()
-            )
-            return TaskResponse(
-                responseHeadersText,
-                responseBody,
-                response.code
-            )
         }
     }
 
