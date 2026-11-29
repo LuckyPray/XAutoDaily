@@ -69,6 +69,12 @@ object QApplicationUtil {
         }
     }
 
+    internal fun currentAccount(): HostAccountSession? =
+        boundAccount()?.also { it.checkCurrent() } ?: refreshAccount()
+
+    internal fun requireAccount(): HostAccountSession =
+        currentAccount() ?: throw CancellationException("宿主账号尚未就绪")
+
     /** 为一次同步操作固定账号，包含嵌套调用及配置读写，丢弃换号后返回的结果。 */
     internal fun <T> withAccount(owner: HostAccountSession, block: () -> T): T {
         val bound = boundAccount()

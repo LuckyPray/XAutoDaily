@@ -7,49 +7,38 @@ import com.tencent.qqnt.kernel.nativeinterface.TextElement
 import me.teble.xposed.autodaily.hook.base.load
 import me.teble.xposed.autodaily.hook.base.loadAs
 import me.teble.xposed.autodaily.hook.function.BaseSendMessage
+import me.teble.xposed.autodaily.hook.function.base.FunctionInitException
 import me.teble.xposed.autodaily.hook.utils.NtUidUtil
-import me.teble.xposed.autodaily.hook.utils.QApplicationUtil.appRuntime
+import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
+import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.utils.LogUtil
 import me.teble.xposed.autodaily.utils.getMethods
 import me.teble.xposed.autodaily.utils.invoke
 import me.teble.xposed.autodaily.utils.new
 import java.lang.reflect.Method
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 
 open class NtSendMessageManager : BaseSendMessage(
     TAG = "NtSendMessageManager"
 ) {
-    private lateinit var msgService: Any
-    private lateinit var msgUtilApi: Any
     private lateinit var contactClass: Class<*>
-
-    // NtQQ 8.9.30+
-    private var generateMsgUniqueIdMethod: Method? = null
-    // lower nt qq
-    private var getMsgUniqueIdMethod: Method? = null
+    private val idMethods = ConcurrentHashMap<Class<*>, Method>()
 
     override fun init() {
-        val kernelService = appRuntime.getRuntimeService(loadAs("com.tencent.qqnt.kernel.api.IKernelService"), "all")
-        msgService = kernelService.invoke("getMsgService")!!
-        val msgServiceMethods = msgService.getMethods(false)
-        generateMsgUniqueIdMethod = msgServiceMethods.firstOrNull {
-            it.returnType == Long::class.javaObjectType
-                    && it.parameterTypes.size == 1 && it.parameterTypes[0] == Int::class.java
-        }
-        generateMsgUniqueIdMethod ?: run {
-            getMsgUniqueIdMethod = msgServiceMethods.firstOrNull {
-                it.returnType == Long::class.javaObjectType && it.parameterTypes.isEmpty()
-            }
-        }
-
-        msgUtilApi = QRoute.api(loadAs("com.tencent.qqnt.msg.api.IMsgUtilApi"))
         contactClass = load("com.tencent.qqnt.kernelpublic.nativeinterface.Contact")
             ?: load("com.tencent.qqnt.kernel.nativeinterface.Contact")!!
     }
 
     override fun sendTextMessage(uin: String, msg: String, isGroup: Boolean) {
+        val account = QApplicationUtil.requireAccount()
+        val kernelService = account.runtime.getRuntimeService(loadAs("com.tencent.qqnt.kernel.api.IKernelService"), "all")
+        val msgService = kernelService?.invoke("getMsgService")
+            ?: throw FunctionInitException("当前账号的消息服务尚未就绪")
+        val msgUtilApi = QRoute.api(loadAs("com.tencent.qqnt.msg.api.IMsgUtilApi"))
         val chatType = if (isGroup) 2 else 1
         val peerUid = if (isGroup) {
             uin
@@ -64,12 +53,12 @@ open class NtSendMessageManager : BaseSendMessage(
         val msgElement = msgUtilApi.invoke("createTextElement", textElement)!!
         val msgElements = arrayListOf(msgElement)
 
-        val msgUniqueId = getMsgUniqueId(chatType)
+        val msgUniqueId = getMsgUniqueId(msgService, chatType)
 
         LogUtil.d("msgId: $msgUniqueId, contact: $contact, msgElements: $msgElements")
 
-        val countDownLatch = CountDownLatch(1)
-
+        val completion = CompletableFuture<Int>()
+        account.checkCurrent()
         msgService.invoke(
             "sendMsg",
             msgUniqueId,
@@ -78,17 +67,26 @@ open class NtSendMessageManager : BaseSendMessage(
             HashMap<Int, MsgAttributeInfo>(),
             object : IOperateCallback {
                 override fun onResult(result: Int, msg: String) {
-                    countDownLatch.countDown()
+                    completion.complete(result)
                 }
             }
         )
 
-        countDownLatch.await(10, TimeUnit.SECONDS)
+        val result = try {
+            completion.get(10, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            throw TaskTimeoutException("等待宿主发送消息超时")
+        }
+        account.checkCurrent()
+        check(result == 0) { "宿主发送消息失败，返回码 $result" }
     }
 
-    private fun getMsgUniqueId(chatType: Int): Long {
-        val ret = generateMsgUniqueIdMethod?.invoke(msgService, chatType)
-            ?: getMsgUniqueIdMethod!!.invoke(msgService)
-        return ret as Long
+    private fun getMsgUniqueId(service: Any, chatType: Int): Long {
+        val method = idMethods.computeIfAbsent(service.javaClass) { type ->
+            val methods = type.getMethods(false).filter { it.returnType == Long::class.javaObjectType }
+            methods.firstOrNull { it.parameterTypes.contentEquals(arrayOf(Int::class.java)) }
+                ?: methods.first { it.parameterTypes.isEmpty() }
+        }
+        return (if (method.parameterTypes.isEmpty()) method.invoke(service) else method.invoke(service, chatType)) as Long
     }
 }

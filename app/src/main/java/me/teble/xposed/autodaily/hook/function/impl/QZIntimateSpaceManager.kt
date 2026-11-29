@@ -11,13 +11,12 @@ import java.lang.reflect.Method
 open class QZIntimateSpaceManager : BaseFunction(
     TAG = "QZIntimateSpaceManager"
 ) {
-    lateinit var viewModel: Any
-    lateinit var checkInMethod: Method
+    private lateinit var viewModelClass: Class<*>
+    private lateinit var checkInMethod: Method
 
     override fun init() {
-        val viewModelClz = load("Lcom/qzone/reborn/intimate/viewmodel/QZIntimateCheckInViewModel;")!!
-        viewModel = viewModelClz.new()
-        checkInMethod = findMethod(viewModelClz) {
+        viewModelClass = load("Lcom/qzone/reborn/intimate/viewmodel/QZIntimateCheckInViewModel;")!!
+        checkInMethod = findMethod(viewModelClass) {
             val types = parameterTypes
             if (types.size != 2) return@findMethod false
             val oldParam = types[0] == String::class.java && types[1] == AppRuntime::class.java // 9.2.30
@@ -27,6 +26,7 @@ open class QZIntimateSpaceManager : BaseFunction(
     }
 
     open fun doCheckInRequest(spaceId: String) {
+        val viewModel = viewModelClass.new()
         checkInMethod.also { m ->
             if (m.parameterTypes[0] == String::class.java) {
                 m.invoke(viewModel, spaceId, QApplicationUtil.appRuntime)

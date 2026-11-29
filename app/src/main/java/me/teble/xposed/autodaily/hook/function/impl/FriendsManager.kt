@@ -18,34 +18,28 @@ open class FriendsManager : BaseFunction(
     TAG = "FriendsManager"
 ) {
 
-    lateinit var friendsManager: Manager
-    lateinit var cFriends: Class<*>
+    private lateinit var cFriends: Class<*>
 
     override fun init() {
         cFriends = load("Lcom/tencent/mobileqq/data/Friends;")
             ?: load("Lcom/tencent/qqnt/ntrelation/friendsinfo/bean/NTFriendSimpleInfo;")
             ?: throw RuntimeException("类加载失败 -> Friends")
+    }
+
+    private fun currentFriendsManager(): Manager {
+        val runtime = QApplicationUtil.appRuntime
         load("Lcom/tencent/mobileqq/app/QQManagerFactory;")?.let {
-            it.fieldValue("FRIENDS_MANAGER").let {
-                friendsManager = QApplicationUtil.appRuntime.getManager(it as Int)
-                return
-            }
+            return runtime.getManager(it.fieldValue("FRIENDS_MANAGER") as Int)
         }
-        var manager = QApplicationUtil.appRuntime.getManager(50)
-        // 尝试获取好友
-        if (checkFriendsObj(manager)) {
-            friendsManager = manager
-            return
-        }
-        manager = QApplicationUtil.appRuntime.getManager(51)
-        if (checkFriendsObj(manager)) {
-            friendsManager = manager
-            return
+        for (id in 50..51) {
+            val manager = runtime.getManager(id)
+            if (checkFriendsObj(manager)) return manager
         }
         throw FunctionInitException("获取好友列表出错, 类型不符 -> Lcom/tencent/mobileqq/data/Friends;")
     }
 
     open fun getFriends(): List<Friend>? {
+        val friendsManager = currentFriendsManager()
         val friends = getFriendsMap(friendsManager)?.flatMap { it.value as ArrayList<*> }
             ?: getFriendsList(friendsManager)
         val fNike = cFriends.field("name") ?: cFriends.field("nick")!!
@@ -116,7 +110,7 @@ open class FriendsManager : BaseFunction(
                 && it.returnType == ArrayList::class.java
                 && it.parameterTypes.isEmpty()
             ) {
-                val arr = it.invoke(friendsManager) as ArrayList<*>
+                val arr = it.invoke(manager) as ArrayList<*>
                 if (arr.isNotEmpty() && arr[0]::class.java == cFriends) {
                     return true
                 }

@@ -5,6 +5,7 @@ import me.teble.xposed.autodaily.hook.base.hostVersionCode
 import me.teble.xposed.autodaily.hook.base.load
 import me.teble.xposed.autodaily.hook.base.loadAs
 import me.teble.xposed.autodaily.hook.function.base.BaseFunction
+import me.teble.xposed.autodaily.hook.function.base.FunctionInitException
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.utils.LogUtil
 import me.teble.xposed.autodaily.utils.getFields
@@ -52,44 +53,27 @@ open class TicketManager : BaseFunction(
         private val newPskeyVersion = 5282 // 不确定是哪个版本开始有的 这里直接切换 v9.0.0 为新的获取方法
     }
 
-    private val ticketManagerMap = mutableMapOf<String, TicketManager>()
     private val uin: String get() = "${QApplicationUtil.currentUin}"
-
-    // 9.1.55 彻底砍掉了 getSuperKey，需要通过 "com.tencent.mobileqq.thirdsig.api.IThirdSigService" 获取
-    private var thirdSigService: Any? = null
-    private var pskeyManager: Any? = null
+    private var thirdSigClass: Class<out IRuntimeService>? = null
+    private var pskeyClass: Class<out IRuntimeService>? = null
 
     override fun init() {
-        getTicketManager()
         if (hostVersionCode > newTicketVersion) {
-            thirdSigService = QApplicationUtil.appRuntime
-                .getRuntimeService(loadAs("com.tencent.mobileqq.thirdsig.api.IThirdSigService"), "all")
+            thirdSigClass = loadAs<IRuntimeService>("com.tencent.mobileqq.thirdsig.api.IThirdSigService")
         }
-        runCatching {
-            val psKeyManagerCls = load("com.tencent.mobileqq.pskey.api.IPskeyManager") ?: return
-            pskeyManager = QApplicationUtil.appRuntime
-                .getRuntimeService(psKeyManagerCls as Class<IRuntimeService>, "all")
-        }.onFailure {
-            LogUtil.w("pskeyManager get fail")
-        }
+        pskeyClass = load("com.tencent.mobileqq.pskey.api.IPskeyManager")
+            ?.takeIf { IRuntimeService::class.java.isAssignableFrom(it) }?.asSubclass(IRuntimeService::class.java)
     }
 
-
-    private fun getTicketManager(): TicketManager {
-        if (ticketManagerMap.containsKey(uin)) {
-            return ticketManagerMap[uin]!!
-        }
-        val manager = QApplicationUtil.appRuntime.getManager(2) as TicketManager
-        ticketManagerMap[uin] = manager
-        return manager
-    }
+    private fun getTicketManager() = QApplicationUtil.appRuntime.getManager(2) as? TicketManager
+        ?: throw FunctionInitException("当前账号的登录服务尚未就绪")
 
     open fun getSkey(): String? {
         return getTicketManager().getSkey(uin)
     }
 
     open fun getSuperkey(): String? {
-        thirdSigService?.let { service ->
+        thirdSigClass?.let { QApplicationUtil.appRuntime.getRuntimeService(it, "all") }?.let { service ->
             LogUtil.d("getSuperKey use thirdSigService: ${service.javaClass}")
             val countDownLatch = CountDownLatch(1)
             var superKey: String? = null
@@ -111,7 +95,6 @@ open class TicketManager : BaseFunction(
                             sigField.isAccessible = true
                             val sig = sigField.get(thirdSigInfo)
                             superKey = String(sig as ByteArray)
-                            LogUtil.d("getSuperKey success: $superKey")
                         }
                         countDownLatch.countDown()
                     }.onFailure {
@@ -133,7 +116,9 @@ open class TicketManager : BaseFunction(
     }
 
     open fun getPskey(domain: String): String? {
-        pskeyManager?.let { manager ->
+        pskeyClass?.let {
+            runCatching { QApplicationUtil.appRuntime.getRuntimeService(it, "all") }.getOrNull()
+        }?.let { manager ->
             LogUtil.d("getPskey use pskeyManager: ${manager.javaClass}")
             val countDownLatch = CountDownLatch(1)
             var psKey: String? = null
@@ -150,7 +135,6 @@ open class TicketManager : BaseFunction(
                         } else { // onSuccess
                             val map = args[0] as Map<String, String>
                             psKey = map[domain]
-                            LogUtil.d("getPskey success: $psKey")
                         }
                         countDownLatch.countDown()
                     }.onFailure {

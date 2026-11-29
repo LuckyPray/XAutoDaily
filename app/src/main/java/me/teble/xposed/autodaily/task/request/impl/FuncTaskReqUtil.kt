@@ -1,6 +1,5 @@
 package me.teble.xposed.autodaily.task.request.impl
 
-import me.teble.xposed.autodaily.hook.function.base.BaseFunction
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.favoriteManager
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.groupSignInManager
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.levelTaskManager
@@ -31,7 +30,6 @@ object FuncTaskReqUtil : ITaskReqUtil {
         val url = taskRequest.url
         val paramMap = splitParam(url)
         LogUtil.d("paramMap -> $paramMap")
-        val manager: BaseFunction
         LogUtil.d("--------$url-------")
         var message = ""
         var resultCode = 200
@@ -41,7 +39,6 @@ object FuncTaskReqUtil : ITaskReqUtil {
                 val maxPage = paramMap["maxPage"]!!.toInt()
                 val maxDays = paramMap["maxDays"]!!.toInt()
                 LogUtil.d("maxPage: $maxPage, maxDays: $maxDays")
-                manager = favoriteManager
                 val res = favoriteManager.getAllVoter(maxPage, maxDays)
                 LogUtil.d("满足要求点赞列表人数: ${res.size}")
                 var favoriteCnt = 0
@@ -60,7 +57,6 @@ object FuncTaskReqUtil : ITaskReqUtil {
             }
             url.startsWith("xa://FavoriteManager/favorite") -> {
                 val uin = paramMap["uin"]!!.toLong()
-                manager = favoriteManager
                 if (!favoriteManager.syncFavorite(uin, 20)) {
                     message = "执行失败"
                     resultCode = -1
@@ -69,54 +65,41 @@ object FuncTaskReqUtil : ITaskReqUtil {
             url.startsWith("xa://SendMessageManager/sendMessage/friend") -> {
                 val uin = paramMap["uin"]!!
                 val data = paramMap["msg"]!!
-                manager = sendMessageManager
                 sendMessageManager.sendTextMessage(uin, data, false)
             }
             url.startsWith("xa://SendMessageManager/sendMessage/group") -> {
                 val uin = paramMap["uin"]!!
                 val data = paramMap["msg"]!!
-                manager = sendMessageManager
                 sendMessageManager.sendTextMessage(uin, data, true)
             }
             url.startsWith("xa://GroupSignInManager/signIn") -> {
                 val groupUin = paramMap["uin"]!!
-                manager = groupSignInManager
                 groupSignInManager.syncSignIn(groupUin)
             }
             url.startsWith("xa://PublicAccountManager/vipPublicAccountSignIn") -> {
-                manager = publicAccountManager
                 publicAccountManager.vipPublicAccountSignIn()
             }
             url.startsWith("xa://YunDongStepsManager/reportSteps") -> {
                 val steps = paramMap["steps"]!!.toInt()
-                manager = yunDongStepsManager
                 yunDongStepsManager.reportSteps(steps)
             }
             url.startsWith("xa://QZIntimateSpaceManager/doCheckInRequest") -> {
                 val spaceId = paramMap["spaceId"]!!
-                manager = qzIntimateSpaceManager
                 qzIntimateSpaceManager.doCheckInRequest(spaceId)
             }
             url.startsWith("xa://LevelTaskManager/syncCompleteVideo0720") -> {
-                manager = levelTaskManager
                 levelTaskManager.syncCompleteVideo0720()
             }
             url.startsWith("xa://LevelTaskManager/syncCompleteVideo0730") -> {
-                manager = levelTaskManager
                 levelTaskManager.syncCompleteVideo0730()
             }
             url.startsWith("xa://LevelTaskManager/syncCompleteRead0916") -> {
-                manager = levelTaskManager
                 levelTaskManager.syncCompleteRead0916()
             }
             url.startsWith("xa://LevelTaskManager/syncSignIn1117") -> {
-                manager = levelTaskManager
                 levelTaskManager.syncSignIn1117()
             }
             else -> return TaskResponse(null, "不支持的功能", 500)
-        }
-        if (!manager.isInit) {
-            return TaskResponse(null, "功能版本不适配，详情请看日志", 201)
         }
         return TaskResponse(null, if (message.isNotEmpty()) "执行成功" else message, resultCode)
     }

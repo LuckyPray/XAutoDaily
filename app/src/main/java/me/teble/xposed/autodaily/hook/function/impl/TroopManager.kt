@@ -18,25 +18,22 @@ import java.util.LinkedList
 open class TroopManager : BaseFunction(
     TAG = "TroopManager"
 ) {
-    lateinit var troopManager: Manager
-    lateinit var cTroopInfo: Class<*>
+    private lateinit var cTroopInfo: Class<*>
 
     override fun init() {
         cTroopInfo = load("com.tencent.mobileqq.data.troop.TroopInfo")
             ?: load("com.tencent.mobileqq.data.TroopInfo")
                 ?: throw RuntimeException("类加载失败 -> TroopInfo")
+    }
+
+    private fun currentTroopManager(): Manager {
+        val runtime = QApplicationUtil.appRuntime
         load("Lcom/tencent/mobileqq/app/QQManagerFactory;")?.let {
             val troopMgrId = it.fieldValue("TROOP_MANAGER") as Int
-            troopManager = QApplicationUtil.appRuntime.getManager(troopMgrId)
-            return
+            return runtime.getManager(troopMgrId)
         }
-        troopManager = QApplicationUtil.appRuntime.getManager(51).let {
-            return@let if (it::class.java.name.endsWith("TroopManager")) {
-                it
-            } else {
-                QApplicationUtil.appRuntime.getManager(52)
-            }
-        }
+        val manager = runtime.getManager(51)
+        return if (manager::class.java.name.endsWith("TroopManager")) manager else runtime.getManager(52)
     }
 
     open fun getTroopInfoList(): List<TroopInfo>? {
@@ -63,6 +60,7 @@ open class TroopManager : BaseFunction(
     }
 
     private fun getOldTroopInfoList(): List<TroopInfo>? {
+        val troopManager = currentTroopManager()
         var m0a: Method? = null
         var m0b: Method? = null
         troopManager.getMethods().forEach { m ->

@@ -2,6 +2,7 @@ package me.teble.xposed.autodaily.task.filter
 
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import me.teble.xposed.autodaily.hook.function.base.FunctionInitException
 import me.teble.xposed.autodaily.hook.notification.XANotification
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.task.filter.chain.GroupTaskCheckExecuteFilter
@@ -70,6 +71,7 @@ class GroupTaskFilterChain(
                     TaskRunControl.ensureActive()
                     if (e is CancellationException || e is InterruptedException) throw e
                     when (e) {
+                        is FunctionInitException -> LogUtil.w("任务 ${task.id} 初始化未完成，等待下次检查")
                         is ConnectException,
                         is SocketException,
                         is SocketTimeoutException,

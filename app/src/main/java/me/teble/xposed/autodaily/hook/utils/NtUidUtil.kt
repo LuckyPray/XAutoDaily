@@ -5,9 +5,8 @@ import me.teble.xposed.autodaily.hook.base.loadAs
 import me.teble.xposed.autodaily.utils.invokeAs
 
 object NtUidUtil {
-    private val relationNTUinAndUidApi by lazy {
+    private val relationNTUinAndUidApi get() =
         QRoute.api(loadAs("com.tencent.relation.common.api.IRelationNTUinAndUidApi"))
-    }
 
     @JvmStatic
     fun getUidFromUin(uin: String): String {

@@ -7,42 +7,45 @@ import com.tencent.qqnt.kernelgpro.nativeinterface.IGProGetGuildsInContactCallba
 import me.teble.xposed.autodaily.hook.base.hostClassLoader
 import me.teble.xposed.autodaily.hook.base.loadAs
 import me.teble.xposed.autodaily.hook.function.base.BaseFunction
+import me.teble.xposed.autodaily.hook.function.base.FunctionInitException
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
+import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.task.model.GuildInfo
 import me.teble.xposed.autodaily.utils.invoke
+import mqq.app.api.IRuntimeService
 import java.lang.reflect.Proxy
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 open class GuildManager : BaseFunction(
     TAG = "GuildsManager"
 ) {
-    lateinit var guildService: Any
+    private lateinit var sessionClass: Class<IRuntimeService>
 
     override fun init() {
-        val appRuntime = QApplicationUtil.appRuntime
-        val session = appRuntime.getRuntimeService(loadAs("com.tencent.mobileqq.qqguildsdk.api.IGProSession"), "")
-        guildService = session.invoke("getGuildService")!!
+        sessionClass = loadAs("com.tencent.mobileqq.qqguildsdk.api.IGProSession")
     }
 
     @Suppress("UNCHECKED_CAST")
     open fun getGuildInfoList(): List<GuildInfo>? {
-        val guilds = mutableListOf<GProGuild>()
-        guildService.let { service ->
-            val countDownLatch = CountDownLatch(1)
-            val callbackClass = IGProGetGuildsInContactCallback::class.java
-            val callback = Proxy.newProxyInstance(hostClassLoader, arrayOf(callbackClass)) { _, method, args ->
-                val createdGuilds = args[0] as ArrayList<GProGuild>
-                guilds.addAll(createdGuilds)
-                val managedGuilds = args[1] as ArrayList<GProGuild>
-                guilds.addAll(managedGuilds)
-                val joinedGuilds = args[2] as ArrayList<GProGuild>
-                guilds.addAll(joinedGuilds)
-                countDownLatch.countDown()
+        val completion = CompletableFuture<List<GProGuild>>()
+        val session = QApplicationUtil.appRuntime.getRuntimeService(sessionClass, "")
+        val service = session?.invoke("getGuildService") ?: throw FunctionInitException("当前账号的频道服务尚未就绪")
+        val callbackClass = IGProGetGuildsInContactCallback::class.java
+        val callback = Proxy.newProxyInstance(hostClassLoader, arrayOf(callbackClass)) { _, method, args ->
+            if (method.name == "onGetGuildsInContact") {
+                val guilds = args.flatMap { (it as? List<GProGuild>).orEmpty() }
+                completion.complete(guilds)
             }
-            val getGuildsMethod = service.method("getGuildsInContact", argTypes = argTypes(callbackClass))
-            getGuildsMethod.invoke(service, callback)
-            countDownLatch.await(10, TimeUnit.SECONDS)
+            null
+        }
+        val getGuildsMethod = service.method("getGuildsInContact", argTypes = argTypes(callbackClass))
+        getGuildsMethod.invoke(service, callback)
+        val guilds = try {
+            completion.get(10, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            throw TaskTimeoutException("读取频道列表超时")
         }
         return guilds.map {
             GuildInfo(
