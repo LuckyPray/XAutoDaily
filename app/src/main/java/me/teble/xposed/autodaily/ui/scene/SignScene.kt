@@ -31,6 +31,8 @@ import me.teble.xposed.autodaily.ui.composable.SwitchInfoItem
 import me.teble.xposed.autodaily.ui.composable.SwitchTextItem
 import me.teble.xposed.autodaily.ui.composable.XaScaffold
 import me.teble.xposed.autodaily.ui.enable
+import me.teble.xposed.autodaily.ui.LocalHostAccount
+import me.teble.xposed.autodaily.ui.runForDisplayedAccount
 import me.teble.xposed.autodaily.ui.graphics.SmootherShape
 import me.teble.xposed.autodaily.ui.layout.defaultNavigationBarPadding
 import me.teble.xposed.autodaily.ui.theme.DefaultAlpha
@@ -45,6 +47,7 @@ fun SignScene(
     onNavigateToEditEnvs: (taskGroup: String, taskId: String) -> Unit,
     signViewModel: SignViewModel = viewModel()
 ) {
+    val account = LocalHostAccount.current
     val colors = colors
     val signTaskGroupsState = remember {
         mutableStateListOf(*ConfigUtil.loadSaveConf().taskGroups.toTypedArray())
@@ -64,7 +67,7 @@ fun SignScene(
                     drawRect(colors.colorBgContainer)
                 },
             text = "总开关",
-            onClick = signViewModel::updateGlobalEnable,
+            onClick = { enabled -> account.runForDisplayedAccount { signViewModel.updateGlobalEnable(enabled) } },
             clickEnabled = { true },
             enable = signViewModel::globalEnable
         )
@@ -139,9 +142,16 @@ private fun SignItem(
                     alpha = itemAlpha
                 }
         ) {
+            val account = LocalHostAccount.current
             tasks.forEach { task ->
 
                 var checked by remember { mutableStateOf(task.enable) }
+                val setEnabled: (Boolean) -> Unit = { enabled ->
+                    account.runForDisplayedAccount {
+                        task.enable = enabled
+                        checked = enabled
+                    }
+                }
                 val clickFlag by remember {
                     derivedStateOf { task.envs?.any { it.isEditable } == true }
                 }
@@ -161,10 +171,7 @@ private fun SignItem(
                             onClick = {
                                 onNavigateToEditEnvs(taskGroup.id, task.id)
                             },
-                            onChange = {
-                                checked = it
-                                task.enable = it
-                            },
+                            onChange = setEnabled,
                         )
                     } else {
                         SwitchInfoItem(
@@ -175,10 +182,7 @@ private fun SignItem(
                             clickEnabled = enable,
                             text = title,
                             infoText = desc,
-                            onClick = {
-                                checked = it
-                                task.enable = it
-                            }
+                            onClick = setEnabled
                         )
                     }
 
@@ -196,10 +200,7 @@ private fun SignItem(
                             onClick = {
                                 onNavigateToEditEnvs(taskGroup.id, task.id)
                             },
-                            onChange = {
-                                checked = it
-                                task.enable = it
-                            }
+                            onChange = setEnabled
                         )
                     } else {
                         SwitchTextItem(
@@ -209,10 +210,7 @@ private fun SignItem(
                             enable = { checked },
                             text = title,
                             clickEnabled = enable,
-                            onClick = {
-                                checked = it
-                                task.enable = it
-                            }
+                            onClick = setEnabled
                         )
                     }
 

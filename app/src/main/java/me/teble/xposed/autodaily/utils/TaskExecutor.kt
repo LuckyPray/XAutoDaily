@@ -64,7 +64,7 @@ object TaskExecutor {
     val handler = object : Handler(handlerThread.looper) {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
-                EXEC_TASK -> runTasks(true)
+                EXEC_TASK -> requestRun(true, msg.obj as? HostAccountSession)
                 AUTO_EXEC -> runTasks(false)
                 START_CRON -> startCorn()
             }
@@ -79,7 +79,9 @@ object TaskExecutor {
         active?.control?.cancel(reason)
     }
 
-    fun runTasks(userExec: Boolean) {
+    fun runTasks(userExec: Boolean) = requestRun(userExec, null)
+
+    private fun requestRun(userExec: Boolean, requestedAccount: HostAccountSession?) {
         scope.launch(Dispatchers.IO) {
             try {
                 withTimeout(WakeProtocol.BOOTSTRAP_MS) { while (!moduleLoadInit) delay(200) }
@@ -89,6 +91,7 @@ object TaskExecutor {
                     if (userExec) ToastUtil.send("宿主账号尚未就绪")
                     return@launch
                 }
+                if (requestedAccount != null && requestedAccount !== account) return@launch
                 submit(Trigger(account, userExec))
             } catch (e: Exception) {
                 LogUtil.e(e, "准备签到失败")

@@ -36,6 +36,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import me.teble.xposed.autodaily.ui.LocalHostAccount
+import me.teble.xposed.autodaily.ui.runForDisplayedAccount
 import me.teble.xposed.autodaily.ui.composable.Icon
 import me.teble.xposed.autodaily.ui.composable.RoundedSnackbarHost
 import me.teble.xposed.autodaily.ui.composable.Text
@@ -98,7 +100,8 @@ fun MainScene(
                 .defaultNavigationBarPadding()
         ) {
 
-            Banner(execTaskNum = viewmodel::execTaskNum, signClick = viewmodel::signClick)
+            val account = LocalHostAccount.current
+            Banner(execTaskNum = viewmodel::execTaskNum, signClick = { account.runForDisplayedAccount(viewmodel::signClick) })
             GridLayout(
                 onNavigateToSign = onNavigateToSign,
                 onNavigateToSignState = onNavigateToSignState,

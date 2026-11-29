@@ -38,8 +38,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool
+import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
+import me.teble.xposed.autodaily.ui.LocalHostAccount
 import me.teble.xposed.autodaily.ui.composable.DialogButton
 import me.teble.xposed.autodaily.ui.composable.DialogTopBar
 import me.teble.xposed.autodaily.ui.composable.HintEditText
@@ -49,6 +51,7 @@ import me.teble.xposed.autodaily.ui.icon.Icons
 import me.teble.xposed.autodaily.ui.icon.icons.Search
 import me.teble.xposed.autodaily.ui.layout.DialogHorizontalPadding
 import me.teble.xposed.autodaily.ui.layout.defaultNavigationBarPadding
+import me.teble.xposed.autodaily.ui.runForDisplayedAccount
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme.colors
 import me.teble.xposed.autodaily.utils.LogUtil
 
@@ -66,21 +69,28 @@ fun CheckTargetsOverlayUI(
         "guild" -> "频道"
         else -> "对象"
     }
-    var targets by remember(type) { mutableStateOf<List<SelectionTarget>>(emptyList()) }
-    var loading by remember(type) { mutableStateOf(true) }
-    var loadError by remember(type) { mutableStateOf<String?>(null) }
+    val account = LocalHostAccount.current
+    var targets by remember(type, account) { mutableStateOf<List<SelectionTarget>>(emptyList()) }
+    var loading by remember(type, account) { mutableStateOf(true) }
+    var loadError by remember(type, account) { mutableStateOf<String?>(null) }
     var loadAttempt by remember(type) { mutableIntStateOf(0) }
-    var selected by rememberSaveable(type, initialValue) {
+    var selected by rememberSaveable(type, initialValue, account) {
         mutableStateOf(ArrayList(parseSelectedIds(initialValue)))
     }
     var searchText by rememberSaveable(type) { mutableStateOf("") }
     var selectionError by remember(type) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(type, loadAttempt) {
+    LaunchedEffect(type, account, loadAttempt) {
         loading = true
         loadError = null
         try {
-            targets = withContext(Dispatchers.IO) { loadSelectionTargets(type).distinctBy { it.id } }
+            if (account == null) {
+                loadError = "请先登录宿主账号"
+                return@LaunchedEffect
+            }
+            targets = runInterruptible(Dispatchers.IO) {
+                QApplicationUtil.withAccount(account) { loadSelectionTargets(type).distinctBy { it.id } }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -167,7 +177,7 @@ fun CheckTargetsOverlayUI(
                 modifier = Modifier.defaultNavigationBarPadding().padding(top = 24.dp)
                     .align(Alignment.CenterHorizontally).fillMaxWidth(),
                 clickEnabled = { !loading && loadError == null && (limit <= 0 || selected.size <= limit) },
-                onClick = { onConfirm(selected.joinToString(",")) }
+                onClick = { account.runForDisplayedAccount { onConfirm(selected.joinToString(",")) } }
             )
         }
     }

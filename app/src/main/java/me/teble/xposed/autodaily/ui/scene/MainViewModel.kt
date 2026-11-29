@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.task.util.ConfigUtil
 import me.teble.xposed.autodaily.ui.ConfUnit
 import me.teble.xposed.autodaily.ui.enable
@@ -86,7 +87,7 @@ class MainViewModel : BaseViewModel() {
             return
         }
         lastClickTime = currentTime
-        TaskExecutor.handler.sendEmptyMessage(TaskExecutor.EXEC_TASK)
+        TaskExecutor.handler.obtainMessage(TaskExecutor.EXEC_TASK, QApplicationUtil.requireAccount()).sendToTarget()
     }
 
 }

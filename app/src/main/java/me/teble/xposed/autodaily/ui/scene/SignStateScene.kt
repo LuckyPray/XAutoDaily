@@ -34,7 +34,9 @@ import me.teble.xposed.autodaily.ui.lastExecMsg
 import me.teble.xposed.autodaily.ui.lastExecTime
 import me.teble.xposed.autodaily.ui.layout.defaultNavigationBarPadding
 import me.teble.xposed.autodaily.ui.nextShouldExecTime
+import me.teble.xposed.autodaily.ui.LocalHostAccount
 import me.teble.xposed.autodaily.ui.reset
+import me.teble.xposed.autodaily.ui.runForDisplayedAccount
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme.colors
 
 
@@ -42,6 +44,7 @@ import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme.colors
 fun SignStateScene(
     backClick: () -> Unit
 ) {
+    val account = LocalHostAccount.current
     val colors = colors
     XaScaffold(
         text = "签到状态",
@@ -97,9 +100,11 @@ fun SignStateScene(
                     "上次: $lastExecTime, 响应: $lastExecMsg\n" +
                             "下次: $nextShouldExecTime",
                     onLongClick = {
-                        task.reset()
-                        resetVersion++
-                        ToastUtil.send("已重置执行记录")
+                        account.runForDisplayedAccount {
+                            task.reset()
+                            resetVersion++
+                            ToastUtil.send("已重置执行记录")
+                        }
                     },
                 )
             }

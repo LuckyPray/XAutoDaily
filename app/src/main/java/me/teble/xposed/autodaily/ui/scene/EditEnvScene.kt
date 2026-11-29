@@ -27,10 +27,13 @@ import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.hook.utils.ToastUtil
 import me.teble.xposed.autodaily.task.model.Task
 import me.teble.xposed.autodaily.task.util.ConfigUtil
 import me.teble.xposed.autodaily.task.util.EnvFormatUtil
+import me.teble.xposed.autodaily.ui.LocalHostAccount
+import me.teble.xposed.autodaily.ui.runForDisplayedAccount
 import me.teble.xposed.autodaily.ui.composable.DatePicker
 import me.teble.xposed.autodaily.ui.composable.FloatingButton
 import me.teble.xposed.autodaily.ui.composable.HintEditText
@@ -56,17 +59,22 @@ fun EditEnvScene(
     groupId: String,
     taskId: String
 ) {
-    var task by remember(groupId, taskId) { mutableStateOf<Task?>(null) }
-    var defaults by remember(groupId, taskId) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var values by rememberSaveable(groupId, taskId) {
+    val account = LocalHostAccount.current
+    var task by remember(groupId, taskId, account) { mutableStateOf<Task?>(null) }
+    var defaults by remember(groupId, taskId, account) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var values by rememberSaveable(groupId, taskId, account) {
         mutableStateOf<HashMap<String, String>?>(null)
     }
-    var loading by remember(groupId, taskId) { mutableStateOf(true) }
-    var loadError by remember(groupId, taskId) { mutableStateOf<String?>(null) }
+    var loading by remember(groupId, taskId, account) { mutableStateOf(true) }
+    var loadError by remember(groupId, taskId, account) { mutableStateOf<String?>(null) }
     var saveAttempted by rememberSaveable(groupId, taskId) { mutableStateOf(false) }
 
-    LaunchedEffect(groupId, taskId) {
+    LaunchedEffect(groupId, taskId, account) {
         try {
+            if (account == null) {
+                loadError = "请先登录宿主账号"
+                return@LaunchedEffect
+            }
             val loadedTask = withContext(Dispatchers.IO) {
                 ConfigUtil.loadSaveConf().taskGroups.firstOrNull { it.id == groupId }
                     ?.tasks?.firstOrNull { it.id == taskId }
@@ -76,16 +84,19 @@ fun EditEnvScene(
             } else {
                 val envs = loadedTask.envs.orEmpty().filter { it.isEditable }
                 val (storedValues, defaultValues) = withContext(Dispatchers.IO) {
-                    val stored = envs.associate { it.name to loadedTask.getVariable(it.name, "") }
-                    val fallback = envs.associate { env ->
-                        env.name to runCatching {
-                            EnvFormatUtil.format(env.default, mutableMapOf())
-                        }.getOrElse {
-                            LogUtil.e(it, "解析变量默认值失败：${env.name}")
-                            env.default
+                    QApplicationUtil.withAccount(account) {
+                        val stored = envs.associate { it.name to loadedTask.getVariable(it.name, "") }
+                        val fallback = envs.associate { env ->
+                            env.name to runCatching {
+                                EnvFormatUtil.format(env.default, mutableMapOf())
+                            }.getOrElse {
+                                if (it is CancellationException) throw it
+                                LogUtil.e(it, "解析变量默认值失败：${env.name}")
+                                env.default
+                            }
                         }
+                        stored to fallback
                     }
-                    stored to fallback
                 }
                 defaults = defaultValues
                 if (values == null) values = HashMap(storedValues)
@@ -108,7 +119,6 @@ fun EditEnvScene(
         val currentTask = task
         if (result != null && currentTask != null && values != null) {
             values = HashMap(applyTaskEnvSelection(currentTask.envs.orEmpty(), values.orEmpty(), result))
-            // Keep the result flow attached so a second selection can be delivered as well.
             savedStateHandle[TASK_ENV_SELECTION_RESULT] = null
         }
     }
@@ -131,25 +141,27 @@ fun EditEnvScene(
                         val currentTask = task!!
                         val draft = values.orEmpty()
                         try {
-                            val timeChanged = envs.filter { it.name == "hour" || it.name == "minute" }
-                                .any { env ->
-                                    val fallback = defaults[env.name].orEmpty()
-                                    currentTask.getVariable(env.name, fallback) !=
-                                        draft[env.name].orEmpty().ifEmpty { fallback }
+                            account.runForDisplayedAccount {
+                                val timeChanged = envs.filter { it.name == "hour" || it.name == "minute" }
+                                    .any { env ->
+                                        val fallback = defaults[env.name].orEmpty()
+                                        currentTask.getVariable(env.name, fallback) !=
+                                            draft[env.name].orEmpty().ifEmpty { fallback }
+                                    }
+                                val errors = saveTaskEnvValues(envs, draft) { name, value ->
+                                    currentTask.setVariable(name, value)
                                 }
-                            val errors = saveTaskEnvValues(envs, draft) { name, value ->
-                                currentTask.setVariable(name, value)
-                            }
-                            if (errors.isNotEmpty()) {
-                                ToastUtil.send("请检查填写的参数")
-                            } else {
-                                values = HashMap(envs.associate {
-                                    it.name to normalizeTaskEnvValue(it, draft[it.name].orEmpty())
-                                })
-                                if (currentTask.isCronTask && timeChanged) {
-                                    currentTask.nextShouldExecTime = null
+                                if (errors.isNotEmpty()) {
+                                    ToastUtil.send("请检查填写的参数")
+                                } else {
+                                    values = HashMap(envs.associate {
+                                        it.name to normalizeTaskEnvValue(it, draft[it.name].orEmpty())
+                                    })
+                                    if (currentTask.isCronTask && timeChanged) {
+                                        currentTask.nextShouldExecTime = null
+                                    }
+                                    ToastUtil.send("保存成功")
                                 }
-                                ToastUtil.send("保存成功")
                             }
                         } catch (e: Exception) {
                             LogUtil.e(e, "保存任务参数失败")

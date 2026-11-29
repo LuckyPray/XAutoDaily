@@ -7,19 +7,30 @@ import android.view.Window
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.lifecycleScope
 import com.agoines.system.common.navigationBarLightMode
 import com.agoines.system.common.setNavigationBarTranslation
 import com.agoines.system.common.setStatusBarTranslation
 import com.agoines.system.common.statusBarLightMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import me.teble.xposed.autodaily.activity.common.ThemeViewModel
 import me.teble.xposed.autodaily.hook.proxy.activity.BaseActivity
 import me.teble.xposed.autodaily.hook.proxy.activity.injectRes
+import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
+import me.teble.xposed.autodaily.ui.LocalHostAccount
 import me.teble.xposed.autodaily.ui.XAutoDailyApp
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme
+import me.teble.xposed.autodaily.utils.LogUtil
 import java.lang.ref.WeakReference
 
 class ModuleActivity : BaseActivity() {
@@ -49,7 +60,12 @@ class ModuleActivity : BaseActivity() {
                 isBlack = viewModel.blackTheme,
                 colorTheme = viewModel.currentTheme
             ) {
-                XAutoDailyApp(viewModel)
+                val account by QApplicationUtil.sessions.collectAsState()
+                key(account?.uin) {
+                    CompositionLocalProvider(LocalHostAccount provides account) {
+                        XAutoDailyApp(viewModel)
+                    }
+                }
             }
 
         }
@@ -68,6 +84,24 @@ class ModuleActivity : BaseActivity() {
     override fun onResume() {
         injectActivityResources()
         super.onResume()
+        refreshAccount()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) refreshAccount()
+    }
+
+    private fun refreshAccount() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                QApplicationUtil.refreshAccount()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LogUtil.e(e, "刷新宿主登录会话失败")
+            }
+        }
     }
 
     private fun injectActivityResources() {
