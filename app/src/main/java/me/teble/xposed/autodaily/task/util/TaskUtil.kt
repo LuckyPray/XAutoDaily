@@ -214,6 +214,7 @@ object TaskUtil {
         }
         LogUtil.i(
             """handleCallback -> 
+            |   taskId: ${task.id}
             |   success: $success
             |   msg: $resultMsg
         """.trimMargin()
@@ -297,7 +298,7 @@ object TaskUtil {
                     env[it.name] = RandomEnv((confValue ?: defaultValue).split("|"))
                 }
 
-                "list", "friend", "group", "guild" -> {
+                "list", "friend", "group", "guild", "intimateSpace" -> {
                     val value = confValue ?: defaultValue
                     env[it.name] = value.split(",").toMutableList()
                 }

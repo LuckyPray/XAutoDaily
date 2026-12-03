@@ -207,7 +207,7 @@ fun EditEnvScene(
                         val updateValue: (String) -> Unit = { updated ->
                             values = HashMap(values.orEmpty()).apply { put(env.name, updated) }
                         }
-                        if (env.type in listOf("friend", "group", "guild")) {
+                        if (env.type in listOf("friend", "group", "guild", "intimateSpace")) {
                             IconEditText(
                                 value = { value },
                                 modifier = inputModifier,

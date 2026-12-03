@@ -68,6 +68,7 @@ fun CheckTargetsOverlayUI(
         "friend" -> "好友"
         "group" -> "群组"
         "guild" -> "频道"
+        "intimateSpace" -> "亲密空间"
         else -> "对象"
     }
     val account = LocalHostAccount.current
@@ -214,6 +215,9 @@ private fun loadSelectionTargets(type: String): List<SelectionTarget> = when (ty
     }
     "guild" -> FunctionPool.guildManager.getGuildInfoList().orEmpty().map {
         SelectionTarget(it.uin, it.name.ifBlank { it.uin })
+    }
+    "intimateSpace" -> FunctionPool.intimateSpaceManager.getInfoList().orEmpty().map {
+        SelectionTarget(it.spaceId, it.name.ifBlank { it.spaceId })
     }
     else -> error("不支持的选择类型：$type")
 }

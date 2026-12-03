@@ -33,12 +33,11 @@ object OidbUtil {
 
     fun parsePkg(response: FromServiceMsg, respBody: MessageMicro<*>?): Int {
         val resultCode = response.resultCode
-        if (resultCode == 1000) {
-            if (respBody != null) {
-                try {
-                    respBody.mergeFrom(response.wupBuffer)
-                } catch (e: Exception) {
-                }
+        if (resultCode == 1000 && respBody != null) {
+            try {
+                respBody.mergeFrom(response.wupBuffer)
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
         }
         return resultCode
@@ -66,6 +65,7 @@ object OidbUtil {
                     try {
                         respBody.mergeFrom(oidbPkg.bytes_bodybuffer.get().toByteArray())
                     } catch (e: Exception) {
+                        e.printStackTrace()
                     }
                 }
             }

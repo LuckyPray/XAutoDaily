@@ -9,12 +9,12 @@ import me.teble.xposed.autodaily.hook.function.impl.FavoriteManager
 import me.teble.xposed.autodaily.hook.function.impl.FriendsManager
 import me.teble.xposed.autodaily.hook.function.impl.GroupSignInManager
 import me.teble.xposed.autodaily.hook.function.impl.GuildManager
+import me.teble.xposed.autodaily.hook.function.impl.IntimateSpaceManager
 import me.teble.xposed.autodaily.hook.function.impl.LevelTaskManager
 import me.teble.xposed.autodaily.hook.function.impl.MiniLoginManager
 import me.teble.xposed.autodaily.hook.function.impl.MiniProfileManager
 import me.teble.xposed.autodaily.hook.function.impl.NtSendMessageManager
 import me.teble.xposed.autodaily.hook.function.impl.PublicAccountManager
-import me.teble.xposed.autodaily.hook.function.impl.QZIntimateSpaceManager
 import me.teble.xposed.autodaily.hook.function.impl.SendMessageManager
 import me.teble.xposed.autodaily.hook.function.impl.TicketManager
 import me.teble.xposed.autodaily.hook.function.impl.TroopManager
@@ -42,7 +42,7 @@ object FunctionPool {
         MiniProfileManager::class.java,
         PublicAccountManager::class.java,
         YunDongStepsManager::class.java,
-        QZIntimateSpaceManager::class.java,
+        IntimateSpaceManager::class.java,
         LevelTaskManager::class.java,
     )
 
@@ -100,7 +100,7 @@ object FunctionPool {
 
     val yunDongStepsManager by lazy { getFunction(YunDongStepsManager::class.java) }
 
-    val qzIntimateSpaceManager by lazy { getFunction(QZIntimateSpaceManager::class.java) }
+    val intimateSpaceManager by lazy { getFunction(IntimateSpaceManager::class.java) }
 
     val levelTaskManager by lazy { getFunction(LevelTaskManager::class.java) }
 }

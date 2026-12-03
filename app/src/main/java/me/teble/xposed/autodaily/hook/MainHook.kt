@@ -66,7 +66,6 @@ import me.teble.xposed.autodaily.utils.getModulePath
 import me.teble.xposed.autodaily.utils.new
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.enums.StringMatchType
-import org.luckypray.dexkit.wrap.DexMethod
 import java.lang.reflect.Method
 
 class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
@@ -81,7 +80,6 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         JumpActivityHook::class.java,
         ToServiceMsgHook::class.java,
         BugHook::class.java,
-        QZoneIntimateSpaceHook::class.java,
     )
     private lateinit var mLoadPackageParam: LoadPackageParam
     private lateinit var mStartupParam: IXposedHookZygoteInit.StartupParam

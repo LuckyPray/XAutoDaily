@@ -1,6 +1,7 @@
 package me.teble.xposed.autodaily.hook.inject
 
 import me.teble.xposed.autodaily.hook.inject.servlets.FavoriteServlet
+import me.teble.xposed.autodaily.hook.inject.servlets.IntimateSpaceServlet
 import me.teble.xposed.autodaily.hook.inject.servlets.LevelTaskServlet
 import me.teble.xposed.autodaily.hook.inject.servlets.TroopClockInServlet
 import me.teble.xposed.autodaily.hook.utils.HostAccountSession
@@ -19,6 +20,7 @@ object ServletPool {
         FavoriteServlet::class.java,
         TroopClockInServlet::class.java,
         LevelTaskServlet::class.java,
+        IntimateSpaceServlet::class.java,
     )
 
     private class Registration(

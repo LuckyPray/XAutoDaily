@@ -19,6 +19,13 @@ data class GuildInfo(
     val name: String,
 )
 
+@Immutable
+@Serializable
+data class IntimateSpaceInfo(
+    val spaceId: String,
+    val name: String,
+)
+
 @Serializable
 data class VoterInfo(
     // qq

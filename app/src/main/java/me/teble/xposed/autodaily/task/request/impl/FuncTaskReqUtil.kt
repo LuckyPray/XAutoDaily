@@ -2,9 +2,9 @@ package me.teble.xposed.autodaily.task.request.impl
 
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.favoriteManager
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.groupSignInManager
+import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.intimateSpaceManager
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.levelTaskManager
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.publicAccountManager
-import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.qzIntimateSpaceManager
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.sendMessageManager
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool.yunDongStepsManager
 import me.teble.xposed.autodaily.task.model.Task
@@ -83,9 +83,9 @@ object FuncTaskReqUtil : ITaskReqUtil {
                 val steps = paramMap["steps"]!!.toInt()
                 yunDongStepsManager.reportSteps(steps)
             }
-            url.startsWith("xa://QZIntimateSpaceManager/doCheckInRequest") -> {
+            url.startsWith("xa://IntimateSpaceManager/syncIntimateSignIn") -> {
                 val spaceId = paramMap["spaceId"]!!
-                qzIntimateSpaceManager.doCheckInRequest(spaceId)
+                intimateSpaceManager.syncIntimateSignIn(spaceId)
             }
             url.startsWith("xa://LevelTaskManager/syncCompleteVideo0720") -> {
                 levelTaskManager.syncCompleteVideo0720()
