@@ -1,4 +1,4 @@
-package me.teble.xposed.autodaily.hook.oidb;
+package me.teble.xposed.autodaily.hook.oidb.protocol;
 
 import com.tencent.mobileqq.pb.ByteStringMicro;
 import com.tencent.mobileqq.pb.MessageMicro;

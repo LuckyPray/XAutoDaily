@@ -10,9 +10,13 @@ import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9379
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9de7
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e99
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e9a
+import me.teble.xposed.autodaily.hook.oidb.protocol.MiniGameProtocol
+import me.teble.xposed.autodaily.hook.oidb.protocol.MiniGameProtocol.StQWebRsp
 import me.teble.xposed.autodaily.hook.utils.OidbUtil
+import me.teble.xposed.autodaily.hook.utils.ServletUtil
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.utils.LogUtil
+import org.json.JSONObject
 
 open class LevelTaskManager : BaseFunction(
     TAG = "LevelTaskManager"
@@ -20,9 +24,9 @@ open class LevelTaskManager : BaseFunction(
 
     override fun init() = Unit
 
-    private fun syncRequest(toServiceMsg: ToServiceMsg, taskName: String): FromServiceMsg {
+    private fun syncRequest(request: ToServiceMsg, taskName: String): FromServiceMsg {
         val response = MobileQQServiceBridge.resolve()
-            .syncRequest(toServiceMsg, LevelTaskServlet::class.java, 10_000L)
+            .syncRequest(request, LevelTaskServlet::class.java, 10_000L)
             ?: throw TaskTimeoutException("$taskName: 超时")
         return response
     }
@@ -37,6 +41,64 @@ open class LevelTaskManager : BaseFunction(
         val request = OidbUtil.makeOIDBPkg("OidbSvcTrpcTcp.0x${cmdFlag.toString(16)}_0", cmdFlag, 0, reqBody)
         val response = syncRequest(request, taskName)
         return OidbUtil.parseOIDBPkg(response, response.wupBuffer, respBody) == 0
+    }
+
+    private fun syncMiniGameRecommend(respBody: oidb_0x9de7.RspBody): Boolean {
+        return syncPkgReq(
+            "MQUpdateSvc_com_qq_gamecenter.web.OidbSvcTrpcJsapiTcp.0x94b9_3",
+            oidb_0x9de7.ReqBody().apply {
+                json.set(JSONObject().apply {
+                    put("source_info", JSONObject().apply {
+                        put("source_name", "qqlevel_task")
+                        put("source_ext", "")
+                    })
+                    put("jump_from", "qqlevel_task")
+                }.toString())
+            }.toByteArray(),
+            respBody,
+            "体验任一款小游戏15s 推荐列表"
+        )
+    }
+
+    private fun syncMiniGameTiming(appId: String, hostScene: String): Boolean {
+        val respBody = StQWebRsp()
+        return syncPkgReq(
+            "miniapp.trpc.wxgame.user_grow_guard.UserGrowGuard.JudgeTiming",
+            ServletUtil.encodeReq(-1L, MiniGameProtocol.JudgeTimingReq().apply {
+                appid.set(appId)
+                host_scene.set(hostScene)
+                fact_type.set(13)
+                duration.set(16)
+                total_time.set(16)
+                ext_info.setHasFlag(true)
+            }.toByteArray()),
+            respBody,
+            "体验任一款小游戏15s 上报计时"
+        )
+    }
+
+    // 2026年03月27日0点起 体验任一款小游戏15s
+    open fun syncCompleteMiniGame0327(): Boolean {
+        val respBody = oidb_0x9de7.RspBody()
+        if (!syncMiniGameRecommend(respBody)) return false
+        val recommendJson = JSONObject(respBody.json.get())
+        val modules = recommendJson.getJSONArray("modules")
+        LogUtil.i("modules: ${modules.length()}")
+        for (moduleIndex in 0 until modules.length()) {
+            val module = modules.getJSONObject(moduleIndex)
+            if (module.optInt("module_type") != 12) continue // 今日精选
+            val infos = module.getJSONObject("app_list").getJSONArray("app_infos")
+            LogUtil.i("infos: ${infos.length()}")
+            for (position in 0 until infos.length()) {
+                val info = infos.getJSONObject(position)
+                LogUtil.d("info: $info")
+                val appId = info.getJSONObject("app_info").getJSONObject("app_info").getString("id")
+                val hostScene = info.getString("host_scene")
+                LogUtil.i("appId: $appId, hostScene: $hostScene")
+                return syncMiniGameTiming(appId, hostScene)
+            }
+        }
+        return false
     }
 
     // 2026年07月20日0点起 完成视频任务获得加速时长
