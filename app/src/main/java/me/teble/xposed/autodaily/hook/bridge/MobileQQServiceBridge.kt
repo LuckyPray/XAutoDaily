@@ -10,6 +10,7 @@ import me.teble.xposed.autodaily.hook.function.base.FunctionInitException
 import me.teble.xposed.autodaily.hook.inject.BaseServlet
 import me.teble.xposed.autodaily.hook.inject.ServletPool
 import me.teble.xposed.autodaily.hook.utils.HostAccountSession
+import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.utils.LogUtil
 import me.teble.xposed.autodaily.utils.getFields
 import me.teble.xposed.autodaily.utils.getMethods
@@ -56,7 +57,7 @@ class MobileQQServiceBridge private constructor(
             } ?: throw RuntimeException("初始化失败 -> handleResponseMethod")
         }
 
-        internal fun resolve(account: HostAccountSession): MobileQQServiceBridge {
+        internal fun resolve(account: HostAccountSession = QApplicationUtil.requireAccount()): MobileQQServiceBridge {
             account.checkCurrent()
             val appInterface = account.runtime as? AppInterface ?: throw CancellationException("宿主账号接口尚未就绪")
             val serviceInstance = appInterface.getFields(false)
@@ -83,22 +84,7 @@ class MobileQQServiceBridge private constructor(
         }
     }
 
-    /** 本次操作固定发送服务及回包接收器，换号后不再使用旧会话的结果。 */
-    internal fun awaitResponse(
-        request: ToServiceMsg, servletClass: Class<out BaseServlet>, timeoutMs: Long, usePb: Boolean = true,
-    ): FromServiceMsg? {
-        val receiver = ServletPool.getServlet(servletClass, account)
-        val response = receiver.replies.await(account, request, timeoutMs) { sequence ->
-            request.appSeq = sequence
-            sendReq(request, servletClass, usePb)
-        }
-        if (response == null) {
-            LogUtil.w("${servletClass.simpleName} 等待回包超时，序号 ${request.appSeq}，接收器 ${System.identityHashCode(receiver)}")
-        }
-        return response
-    }
-
-    private fun sendReq(toServiceMsg: ToServiceMsg, servletClass: Class<out MSFServlet>, usePb: Boolean) {
+    private fun sendRequest(toServiceMsg: ToServiceMsg, servletClass: Class<out MSFServlet>, usePb: Boolean) {
         toServiceMsg.extraData.putBoolean("req_pb_protocol_flag", usePb) // qq <= 8.9.8
         toServiceMsg.attributes["req_pb_protocol_flag"] = usePb // qq >= 8.9.10
         if (requestMethod.parameterTypes.size == 2) {
@@ -108,8 +94,26 @@ class MobileQQServiceBridge private constructor(
         }
     }
 
-    fun decodeResp(toServiceMsg: ToServiceMsg, fromServiceMsg: FromServiceMsg) {
+    private fun handleResponse(toServiceMsg: ToServiceMsg, fromServiceMsg: FromServiceMsg) {
         account.checkCurrent()
         MethodHandleUtil.invokeSpecial<Unit>(service, responseMethod, fromServiceMsg.isSuccess, toServiceMsg, fromServiceMsg, null)
+    }
+
+    /** 本次操作固定发送服务及回包接收器，换号后不再使用旧会话的结果。 */
+    internal fun syncRequest(
+        request: ToServiceMsg, servletClass: Class<out BaseServlet>, timeoutMs: Long = 30_000L, usePb: Boolean = true,
+    ): FromServiceMsg? {
+        val receiver = ServletPool.getServlet(account, servletClass)
+        val response = receiver.replies.await(account, request, timeoutMs) { sequence ->
+            request.appSeq = sequence
+            request.timeout = timeoutMs
+            sendRequest(request, servletClass, usePb)
+        }
+        if (response == null) {
+            LogUtil.w("${servletClass.simpleName} 等待回包超时，序号 ${request.appSeq}，接收器 ${System.identityHashCode(receiver)}")
+            return null
+        }
+        handleResponse(request, response)
+        return response
     }
 }

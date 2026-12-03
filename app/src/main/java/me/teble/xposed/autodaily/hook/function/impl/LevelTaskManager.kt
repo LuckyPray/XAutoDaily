@@ -7,15 +7,12 @@ import me.teble.xposed.autodaily.hook.bridge.MobileQQServiceBridge
 import me.teble.xposed.autodaily.hook.function.base.BaseFunction
 import me.teble.xposed.autodaily.hook.inject.servlets.LevelTaskServlet
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9379
-import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9d3c
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9de7
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e99
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e9a
 import me.teble.xposed.autodaily.hook.utils.OidbUtil
-import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.utils.LogUtil
-import tencent.im.oidb.oidb_sso.OIDBSSOPkg
 
 open class LevelTaskManager : BaseFunction(
     TAG = "LevelTaskManager"
@@ -23,35 +20,28 @@ open class LevelTaskManager : BaseFunction(
 
     override fun init() = Unit
 
-    /** 发送和接收使用同一登录会话，切号前的回包不参与新账号的任务结算。 */
     private fun syncRequest(toServiceMsg: ToServiceMsg, taskName: String): FromServiceMsg {
-        val service = MobileQQServiceBridge.resolve(QApplicationUtil.requireAccount())
-        toServiceMsg.timeout = 10_000L
-        val response = service.awaitResponse(toServiceMsg, LevelTaskServlet::class.java, toServiceMsg.timeout)
+        val response = MobileQQServiceBridge.resolve()
+            .syncRequest(toServiceMsg, LevelTaskServlet::class.java, 10_000L)
             ?: throw TaskTimeoutException("$taskName: 超时")
-        service.decodeResp(toServiceMsg, response)
         return response
     }
 
-    private fun syncOidbRequest(
-        cmd: Int,
-        reqBody: ByteArray,
-        respBody: MessageMicro<*>,
-        taskName: String,
-    ): Boolean {
-        val toServiceMsg = OidbUtil.makeOIDBPkg(
-            "OidbSvcTrpcTcp.0x${cmd.toString(16)}_0",
-            cmd, 0, reqBody
-        )
-        val fromServiceMsg = syncRequest(toServiceMsg, taskName)
-        val envelope = OIDBSSOPkg()
-        val result = OidbUtil.parseOIDBPkg(fromServiceMsg, fromServiceMsg.wupBuffer, envelope, respBody)
-        return result == 0
+    private fun syncPkgReq(cmdString: String, reqBody: ByteArray, respBody: MessageMicro<*>?, taskName: String): Boolean {
+        val request = OidbUtil.makePkg(cmdString, reqBody)
+        val response = syncRequest(request, taskName)
+        return OidbUtil.parsePkg(response, respBody) == 1000
+    }
+
+    private fun syncOidbPkgReq(cmdFlag: Int, reqBody: ByteArray, respBody: MessageMicro<*>?, taskName: String): Boolean {
+        val request = OidbUtil.makeOIDBPkg("OidbSvcTrpcTcp.0x${cmdFlag.toString(16)}_0", cmdFlag, 0, reqBody)
+        val response = syncRequest(request, taskName)
+        return OidbUtil.parseOIDBPkg(response, response.wupBuffer, respBody) == 0
     }
 
     // 2026年07月20日0点起 完成视频任务获得加速时长
     open fun syncCompleteVideo0720(): Boolean {
-        return syncOidbRequest(
+        return syncOidbPkgReq(
             0x9379,
             oidb_0x9379.ReqBody().apply {
                 taskType.set(1)
@@ -63,34 +53,40 @@ open class LevelTaskManager : BaseFunction(
 
     // 2026年07月30日0点起 看10秒漫剧
     open fun syncCompleteVideo0730(): Boolean {
-        return syncOidbRequest(
+        return syncOidbPkgReq(
             0x9d3c,
             byteArrayOf(),
-            oidb_0x9d3c.RspBody(),
+            null,
             "看10秒漫剧"
         )
     }
 
     // 2026年09月16日0点起 去看免费小说
     open fun syncCompleteRead0916(): Boolean {
-        val toServiceMsg = OidbUtil.createToServiceMsg("MQUpdateSvc_com_qq_vip.web.OidbSvcTrpcJsapiTcp.0x9de7_0").apply {
-            putWupBuffer(oidb_0x9de7.ReqBody().apply {
+        val respBody = oidb_0x9de7.RspBody()
+        return syncPkgReq(
+            "MQUpdateSvc_com_qq_vip.web.OidbSvcTrpcJsapiTcp.0x9de7_0",
+            oidb_0x9de7.ReqBody().apply {
                 version.set(0)
                 type.set(0)
                 json.set("{}")
-            }.toByteArray())
-        }
-        val fromServiceMsg = syncRequest(toServiceMsg, "去看免费小说")
-        val respBody = oidb_0x9de7.RspBody().apply { mergeFrom(fromServiceMsg.wupBuffer) }
-        return respBody.ret.get() == 0
+            }.toByteArray(),
+            respBody,
+            "去看免费小说"
+        ) && respBody.ret.get() == 0
     }
 
     // 2026年11月17日12点起 QQ会员连续签到奖励
     open fun syncSignIn1117() {
         val respBody1 = oidb_0x9e99.RspBody()
-        syncOidbRequest(0x9e99, oidb_0x9e99.ReqBody().apply {
-            scene.set(1)
-        }.toByteArray(), respBody1, "QQ会员连续签到奖励")
+        syncOidbPkgReq(
+            0x9e99,
+            oidb_0x9e99.ReqBody().apply {
+                scene.set(1)
+            }.toByteArray(),
+            respBody1,
+            "QQ会员连续签到奖励"
+        )
         when (val status = respBody1.status.get()) {
             0 -> Unit
             1 -> {
@@ -103,10 +99,15 @@ open class LevelTaskManager : BaseFunction(
         }
 
         val respBody2 = oidb_0x9e9a.RspBody()
-        syncOidbRequest(0x9e9a, oidb_0x9e9a.ReqBody().apply {
-            scene.set(1)
-            action.set(0)
-        }.toByteArray(), respBody2, "QQ会员连续签到奖励")
+        syncOidbPkgReq(
+            0x9e9a,
+            oidb_0x9e9a.ReqBody().apply {
+                scene.set(1)
+                action.set(0)
+            }.toByteArray(),
+            respBody2,
+            "QQ会员连续签到奖励"
+        )
         when (val result = respBody2.result.get()) {
             0 -> LogUtil.i("QQ会员连续签到奖励: 签到成功")
             1 -> LogUtil.i("QQ会员连续签到奖励: 已签到")

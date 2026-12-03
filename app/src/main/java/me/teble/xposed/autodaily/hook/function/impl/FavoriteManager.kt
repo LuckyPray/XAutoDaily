@@ -5,7 +5,7 @@ import com.tencent.qphone.base.remote.ToServiceMsg
 import me.teble.xposed.autodaily.hook.bridge.MobileQQServiceBridge
 import me.teble.xposed.autodaily.hook.function.base.BaseFunction
 import me.teble.xposed.autodaily.hook.inject.servlets.FavoriteServlet
-import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
+import me.teble.xposed.autodaily.hook.utils.OidbUtil
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil.currentUin
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.task.model.VoterInfo
@@ -21,9 +21,7 @@ open class FavoriteManager : BaseFunction(
     override fun init() = Unit
 
     private fun favoriteRequest(targetUin: Long, count: Int): ToServiceMsg {
-        return ToServiceMsg(
-            "mobileqq.service", "$currentUin", "VisitorSvc.ReqFavorite"
-        ).apply {
+        return OidbUtil.createToServiceMsg("VisitorSvc.ReqFavorite").apply {
             timeout = 1000L
             extraData.putLong("selfUin", currentUin)
             extraData.putLong("targetUin", targetUin)
@@ -35,20 +33,30 @@ open class FavoriteManager : BaseFunction(
     }
 
     open fun syncFavorite(targetUin: Long, count: Int = 20): Boolean {
-        LogUtil.i("favorite -> $targetUin count: $count")
-        val service = MobileQQServiceBridge.resolve(QApplicationUtil.requireAccount())
-        val response = service.awaitResponse(favoriteRequest(targetUin, count), FavoriteServlet::class.java, 10_000L, usePb = false)
-            ?: throw TaskTimeoutException("执行点赞 $targetUin count: $count 超时")
+        LogUtil.i("favorite -> $targetUin, count: $count")
+        val request = favoriteRequest(targetUin, count)
+        val response = MobileQQServiceBridge.resolve()
+            .syncRequest(request, FavoriteServlet::class.java, 10_000L, usePb = false)
+            ?: throw TaskTimeoutException("点赞 $targetUin $count 次 超时")
         return response.isSuccess
     }
 
+    private fun voterListRequest(page: Int, pageSize: Int): ToServiceMsg {
+        return OidbUtil.createToServiceMsg("VisitorSvc.ReqGetVoterList").apply {
+            timeout = 10000L
+            extraData.putLong("selfUin", currentUin)
+            extraData.putLong("targetUin", currentUin)
+            extraData.putLong("nextMid", (page - 1L) * pageSize)
+            extraData.putInt("pageSize", pageSize)
+        }
+    }
+
     open fun syncGetVoterList(page: Int, pageSize: Int): List<VoterInfo>? {
-        LogUtil.i("正在获取点赞列表 page: $page, pageSize: $pageSize")
-        val service = MobileQQServiceBridge.resolve(QApplicationUtil.requireAccount())
+        LogUtil.i("获取点赞列表 page: $page, pageSize: $pageSize")
         val request = voterListRequest(page, pageSize)
-        val response = service.awaitResponse(request, FavoriteServlet::class.java, 10_000L, usePb = false)
-            ?: throw TaskTimeoutException("获取点赞列表超时")
-        service.decodeResp(request, response)
+        val response = MobileQQServiceBridge.resolve()
+            .syncRequest(request, FavoriteServlet::class.java, 10_000L, usePb = false)
+            ?: throw TaskTimeoutException("获取点赞列表 超时")
         val result = response.getAttribute("result")
         val list = result?.fieldValue("vVoterInfos") as List<*>?
         return list.orEmpty().map {
@@ -63,36 +71,24 @@ open class FavoriteManager : BaseFunction(
     }
 
     open fun getAllVoter(maxPage: Int, maxDays: Int = 2): List<VoterInfo> {
-        LogUtil.i("正在获取前${maxPage}页的点赞列表")
+        LogUtil.i("获取前${maxPage}页的点赞列表")
         val beginTime = DateUtil.beginOfDay(Date(TimeUtil.cnTimeMillis())).time / 1000 - 24 * 60 * 60 * maxDays
         val mutableList = mutableListOf<VoterInfo>()
-        for (i in 1..maxPage) {
-            val list = syncGetVoterList(i, 30)
-            LogUtil.i("i: $i, list -> $list")
-            list?.let {
-                if (it.isEmpty()) {
+        for (page in 1..maxPage) {
+            val voterList = syncGetVoterList(page, 30)
+            LogUtil.i("page: $page, voterList -> $voterList")
+            voterList?.let { list ->
+                if (list.isEmpty()) {
                     return mutableList
                 }
-                it.forEach {
-                    if (it.lastTime < beginTime) {
+                list.forEach { info ->
+                    if (info.lastTime < beginTime) {
                         return mutableList
                     }
-                    mutableList.add(it)
+                    mutableList.add(info)
                 }
             }
         }
         return mutableList
-    }
-
-    private fun voterListRequest(page: Int, pageSize: Int): ToServiceMsg {
-        return ToServiceMsg(
-            "mobileqq.service", "$currentUin", "VisitorSvc.ReqGetVoterList"
-        ).apply {
-            timeout = 10000L
-            extraData.putLong("selfUin", currentUin)
-            extraData.putLong("targetUin", currentUin)
-            extraData.putLong("nextMid", (page - 1L) * pageSize)
-            extraData.putInt("pageSize", pageSize)
-        }
     }
 }

@@ -32,12 +32,12 @@ object ServletPool {
     fun injectServlet() {
         val account = QApplicationUtil.currentAccount() ?: return
         for (servletClass in servletArray) {
-            getServlet(servletClass, account)
+            getServlet(account, servletClass)
         }
     }
 
     /** 同一会话沿用宿主容器中的接收器，防止重复初始化替换正在等待回包的实例。 */
-    internal fun <T : BaseServlet> getServlet(servletClass: Class<T>, account: HostAccountSession): T {
+    internal fun <T : BaseServlet> getServlet(account: HostAccountSession, servletClass: Class<T>): T {
         val container = account.runtime.invoke("getServletContainer") as? ServletContainer
             ?: throw CancellationException("当前账号的任务回调容器尚未就绪")
         val managed = container.fieldValueAs<ConcurrentHashMap<String, Servlet>>("managedServlet")!!
@@ -47,8 +47,10 @@ object ServletPool {
             account.checkCurrent()
             synchronized(registrations) {
                 if (existing === registrations[servletClass]) {
-                    if (existing != null && existing.account === account && existing.container === container &&
-                        managed[servletClass.name] === existing.servlet) {
+                    if (existing != null && existing.account === account
+                        && existing.container === container
+                        && managed[servletClass.name] === existing.servlet
+                    ) {
                         return servletClass.cast(existing.servlet)!!
                     }
                     val servlet = servletClass.getDeclaredConstructor().newInstance()
