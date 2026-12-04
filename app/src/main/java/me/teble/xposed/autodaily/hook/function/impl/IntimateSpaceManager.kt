@@ -4,13 +4,13 @@ import com.tencent.qphone.base.remote.ToServiceMsg
 import me.teble.xposed.autodaily.hook.bridge.MobileQQServiceBridge
 import me.teble.xposed.autodaily.hook.function.base.BaseFunction
 import me.teble.xposed.autodaily.hook.inject.servlets.IntimateSpaceServlet
-import me.teble.xposed.autodaily.hook.oidb.protocol.IntimateSpaceProtocol.Entry
-import me.teble.xposed.autodaily.hook.oidb.protocol.IntimateSpaceProtocol.QWebReq
-import me.teble.xposed.autodaily.hook.oidb.protocol.IntimateSpaceProtocol.QWebRsp
 import me.teble.xposed.autodaily.hook.oidb.protocol.IntimateSpaceProtocol.SigninReq
 import me.teble.xposed.autodaily.hook.oidb.protocol.IntimateSpaceProtocol.SigninRsp
 import me.teble.xposed.autodaily.hook.oidb.protocol.IntimateSpaceProtocol.SpaceListReq
 import me.teble.xposed.autodaily.hook.oidb.protocol.IntimateSpaceProtocol.SpaceListRsp
+import me.teble.xposed.autodaily.hook.oidb.protocol.QWebProtocol.Entry
+import me.teble.xposed.autodaily.hook.oidb.protocol.QWebProtocol.QWebReq
+import me.teble.xposed.autodaily.hook.oidb.protocol.QWebProtocol.QWebRsp
 import me.teble.xposed.autodaily.hook.utils.OidbUtil
 import me.teble.xposed.autodaily.hook.utils.ServletUtil
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
@@ -31,8 +31,14 @@ open class IntimateSpaceManager : BaseFunction(
                     need_space_id_only.set(false)
                     skip_relation_verification.set(false)
                 }.toByteArray()))
-                Extinfo.add(Entry().apply { key.set("fc-appid"); value.set("98") })
-                Extinfo.add(Entry().apply { key.set("environment_id"); value.set("") })
+                Extinfo.add(Entry().apply {
+                    key.set("fc-appid")
+                    value.set("98")
+                })
+                Extinfo.add(Entry().apply {
+                    key.set("environment_id")
+                    value.set("")
+                })
             }.toByteArray()
         ).apply {
             attributes["attr_key_nt_kernel_flag"] = 32

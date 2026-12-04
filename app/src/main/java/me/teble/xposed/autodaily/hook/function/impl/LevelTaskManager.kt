@@ -11,8 +11,14 @@ import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9de7
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e99
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e9a
 import me.teble.xposed.autodaily.hook.oidb.protocol.MiniGameProtocol
-import me.teble.xposed.autodaily.hook.oidb.protocol.MiniGameProtocol.StQWebRsp
+import me.teble.xposed.autodaily.hook.oidb.protocol.QWebProtocol
+import me.teble.xposed.autodaily.hook.oidb.protocol.QWebProtocol.QWebReq
+import me.teble.xposed.autodaily.hook.oidb.protocol.QWebProtocol.QWebRsp
+import me.teble.xposed.autodaily.hook.oidb.protocol.QZonePublishProtocol
+import me.teble.xposed.autodaily.hook.oidb.protocol.QZonePublishProtocol.PublishFeedReq
+import me.teble.xposed.autodaily.hook.oidb.protocol.QZonePublishProtocol.RichMsg
 import me.teble.xposed.autodaily.hook.utils.OidbUtil
+import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.hook.utils.ServletUtil
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.utils.LogUtil
@@ -21,12 +27,11 @@ import org.json.JSONObject
 open class LevelTaskManager : BaseFunction(
     TAG = "LevelTaskManager"
 ) {
-
     override fun init() = Unit
 
-    private fun syncRequest(request: ToServiceMsg, taskName: String): FromServiceMsg {
+    private fun syncRequest(request: ToServiceMsg, taskName: String, timeoutMs: Long = 10_000L): FromServiceMsg {
         val response = MobileQQServiceBridge.resolve()
-            .syncRequest(request, LevelTaskServlet::class.java, 10_000L)
+            .syncRequest(request, LevelTaskServlet::class.java, timeoutMs)
             ?: throw TaskTimeoutException("$taskName: 超时")
         return response
     }
@@ -41,6 +46,83 @@ open class LevelTaskManager : BaseFunction(
         val request = OidbUtil.makeOIDBPkg("OidbSvcTrpcTcp.0x${cmdFlag.toString(16)}_0", cmdFlag, 0, reqBody)
         val response = syncRequest(request, taskName)
         return OidbUtil.parseOIDBPkg(response, response.wupBuffer, respBody) == 0
+    }
+
+    // 2024年10月15日0点起 参与盲盒签并成功发布至空间
+    open fun syncCompleteBlindBox1015(
+        text: String = "盲盒签到"
+    ): Boolean {
+        val currentUin = QApplicationUtil.currentUin.toString()
+        val now = System.currentTimeMillis()
+        val clientKey = "${currentUin}_${now * 1000}"
+        val respBody = QWebRsp()
+        return syncPkgReq(
+            "QzoneV4Service.trpc.qzone.feeds_writer.FeedsWriter.PublishFeed",
+            QWebReq().apply {
+                mergeFrom(ServletUtil.encodeReq(-1, PublishFeedReq().apply {
+                    feed.apply {
+                        setHasFlag(true)
+                        cell_common.apply {
+                            setHasFlag(true)
+                            app_id.set(0)
+                            sub_id.set(0)
+                            time.set(now / 1000)
+                            client_key.set(clientKey)
+                            feed_type.set(1)
+                            feed_sub_type.set(1)
+                            union_id.apply {
+                                setHasFlag(true)
+                                uf_key.set(clientKey)
+                                ugc_id.set(clientKey)
+                                feed_id.set(clientKey)
+                            }
+                            feed_biz_type.set(0)
+                            feature_flag.set(0)
+                            operate_mask.set(0)
+                            update_time.set(0L)
+                            disappear_time.set(0L)
+                        }
+                        cell_user_info.apply {
+                            setHasFlag(true)
+                            user.apply {
+                                setHasFlag(true)
+                                uin.set(currentUin)
+                            }
+                        }
+                        cell_summary.apply {
+                            setHasFlag(true)
+                            summary.add(RichMsg().apply {
+                                type.set(0)
+                                content.set(text)
+                            })
+                            has_more.set(false)
+                        }
+                        cell_right.apply {
+                            setHasFlag(true)
+                            desc.set("仅自己可见")
+                            icon.set("lock")
+                            right.apply {
+                                setHasFlag(true)
+                                type.add(5)
+                            }
+                        }
+                    }
+                    ext_info.apply {
+                        setHasFlag(true)
+                        map_info.add(QZonePublishProtocol.Entry().apply {
+                            key.set("third_party_appid")
+                            value.set("qzevent_36")
+                        })
+                    }
+                }.toByteArray()))
+                Extinfo.add(QWebProtocol.Entry().apply {
+                    key.set("fc-appid")
+                    value.set("101")
+                })
+            }.toByteArray(),
+            respBody,
+            "参与盲盒签并成功发布至空间"
+        ) && respBody.retCode.get() == 0L
     }
 
     private fun syncMiniGameRecommend(respBody: oidb_0x9de7.RspBody): Boolean {
@@ -61,7 +143,7 @@ open class LevelTaskManager : BaseFunction(
     }
 
     private fun syncMiniGameTiming(appId: String, hostScene: String): Boolean {
-        val respBody = StQWebRsp()
+        val respBody = QWebRsp()
         return syncPkgReq(
             "miniapp.trpc.wxgame.user_grow_guard.UserGrowGuard.JudgeTiming",
             ServletUtil.encodeReq(-1L, MiniGameProtocol.JudgeTimingReq().apply {
@@ -74,7 +156,7 @@ open class LevelTaskManager : BaseFunction(
             }.toByteArray()),
             respBody,
             "体验任一款小游戏15s 上报计时"
-        )
+        ) && respBody.retCode.get() == 0L
     }
 
     // 2026年03月27日0点起 体验任一款小游戏15s

@@ -87,6 +87,9 @@ object FuncTaskReqUtil : ITaskReqUtil {
                 val spaceId = paramMap["spaceId"]!!
                 intimateSpaceManager.syncIntimateSignIn(spaceId)
             }
+            url.startsWith("xa://LevelTaskManager/syncCompleteBlindBox1015") -> {
+                levelTaskManager.syncCompleteBlindBox1015()
+            }
             url.startsWith("xa://LevelTaskManager/syncCompleteMiniGame0327") -> {
                 levelTaskManager.syncCompleteMiniGame0327()
             }
