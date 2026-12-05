@@ -10,6 +10,8 @@ import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9379
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9de7
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e99
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e9a
+import me.teble.xposed.autodaily.hook.oidb.protocol.FarmTaskProtocol.FastLoginReq
+import me.teble.xposed.autodaily.hook.oidb.protocol.FarmTaskProtocol.FastLoginRsp
 import me.teble.xposed.autodaily.hook.oidb.protocol.MiniGameProtocol
 import me.teble.xposed.autodaily.hook.oidb.protocol.QWebProtocol
 import me.teble.xposed.autodaily.hook.oidb.protocol.QWebProtocol.QWebReq
@@ -17,6 +19,7 @@ import me.teble.xposed.autodaily.hook.oidb.protocol.QWebProtocol.QWebRsp
 import me.teble.xposed.autodaily.hook.oidb.protocol.QZonePublishProtocol
 import me.teble.xposed.autodaily.hook.oidb.protocol.QZonePublishProtocol.PublishFeedReq
 import me.teble.xposed.autodaily.hook.oidb.protocol.QZonePublishProtocol.RichMsg
+import me.teble.xposed.autodaily.hook.utils.FarmGateUtil
 import me.teble.xposed.autodaily.hook.utils.OidbUtil
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.hook.utils.ServletUtil
@@ -42,8 +45,8 @@ open class LevelTaskManager : BaseFunction(
         return OidbUtil.parsePkg(response, respBody) == 1000
     }
 
-    private fun syncOidbPkgReq(cmdFlag: Int, reqBody: ByteArray, respBody: MessageMicro<*>?, taskName: String): Boolean {
-        val request = OidbUtil.makeOIDBPkg("OidbSvcTrpcTcp.0x${cmdFlag.toString(16)}_0", cmdFlag, 0, reqBody)
+    private fun syncOidbPkgReq(cmdString: String, cmdFlag: Int, serviceType: Int, reqBody: ByteArray, respBody: MessageMicro<*>?, taskName: String): Boolean {
+        val request = OidbUtil.makeOIDBPkg(cmdString, cmdFlag, serviceType, reqBody)
         val response = syncRequest(request, taskName)
         return OidbUtil.parseOIDBPkg(response, response.wupBuffer, respBody) == 0
     }
@@ -183,10 +186,23 @@ open class LevelTaskManager : BaseFunction(
         return false
     }
 
+    // 2026年03月27日0点起 登录QQ经典农场
+    open fun syncCompleteFarm0327(): Boolean {
+        val respBody = FastLoginRsp()
+        return syncOidbPkgReq(
+            "OidbSvcTrpcTcp.0x94b9_33", 0x94b9, 33,
+            FastLoginReq().apply {
+                appid.set("1112386029")
+            }.toByteArray(),
+            respBody,
+            "获取农场登录码"
+        ) && FarmGateUtil.syncLogin(respBody.js_code.get())
+    }
+
     // 2026年07月20日0点起 完成视频任务获得加速时长
     open fun syncCompleteVideo0720(): Boolean {
         return syncOidbPkgReq(
-            0x9379,
+            "OidbSvcTrpcTcp.0x9379_0", 0x9379, 0,
             oidb_0x9379.ReqBody().apply {
                 taskType.set(1)
             }.toByteArray(),
@@ -198,7 +214,7 @@ open class LevelTaskManager : BaseFunction(
     // 2026年07月30日0点起 看10秒漫剧
     open fun syncCompleteVideo0730(): Boolean {
         return syncOidbPkgReq(
-            0x9d3c,
+            "OidbSvcTrpcTcp.0x9d3c_0", 0x9d3c, 0,
             byteArrayOf(),
             null,
             "看10秒漫剧"
@@ -224,7 +240,7 @@ open class LevelTaskManager : BaseFunction(
     open fun syncSignIn1117() {
         val respBody1 = oidb_0x9e99.RspBody()
         syncOidbPkgReq(
-            0x9e99,
+            "OidbSvcTrpcTcp.0x9e99_0", 0x9e99, 0,
             oidb_0x9e99.ReqBody().apply {
                 scene.set(1)
             }.toByteArray(),
@@ -244,7 +260,7 @@ open class LevelTaskManager : BaseFunction(
 
         val respBody2 = oidb_0x9e9a.RspBody()
         syncOidbPkgReq(
-            0x9e9a,
+            "OidbSvcTrpcTcp.0x9e9a_0", 0x9e9a, 0,
             oidb_0x9e9a.ReqBody().apply {
                 scene.set(1)
                 action.set(0)

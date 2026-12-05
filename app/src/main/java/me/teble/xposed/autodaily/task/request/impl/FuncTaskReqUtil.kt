@@ -93,6 +93,9 @@ object FuncTaskReqUtil : ITaskReqUtil {
             url.startsWith("xa://LevelTaskManager/syncCompleteMiniGame0327") -> {
                 levelTaskManager.syncCompleteMiniGame0327()
             }
+            url.startsWith("xa://LevelTaskManager/syncCompleteFarm0327") -> {
+                levelTaskManager.syncCompleteFarm0327()
+            }
             url.startsWith("xa://LevelTaskManager/syncCompleteVideo0720") -> {
                 levelTaskManager.syncCompleteVideo0720()
             }
