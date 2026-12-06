@@ -25,6 +25,7 @@ import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.hook.utils.ServletUtil
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.utils.LogUtil
+import org.json.JSONArray
 import org.json.JSONObject
 
 open class LevelTaskManager : BaseFunction(
@@ -49,6 +50,20 @@ open class LevelTaskManager : BaseFunction(
         val request = OidbUtil.makeOIDBPkg(cmdString, cmdFlag, serviceType, reqBody)
         val response = syncRequest(request, taskName)
         return OidbUtil.parseOIDBPkg(response, response.wupBuffer, respBody) == 0
+    }
+
+    private fun syncJsapiReq(cmdString: String, reqJson: JSONObject, taskName: String): JSONObject {
+        val respBody = oidb_0x9de7.RspBody()
+        val success = syncPkgReq(
+            cmdString,
+            oidb_0x9de7.ReqBody().apply { json.set(reqJson.toString()) }.toByteArray(),
+            respBody,
+            taskName
+        )
+        if (!success || !respBody.ret.has() || respBody.ret.get() != 0) {
+            throw RuntimeException("$taskName: 异常 ret=${respBody.ret.get()}")
+        }
+        return JSONObject(respBody.json.get())
     }
 
     // 2024年10月15日0点起 参与盲盒签并成功发布至空间
@@ -128,23 +143,6 @@ open class LevelTaskManager : BaseFunction(
         ) && respBody.retCode.get() == 0L
     }
 
-    private fun syncMiniGameRecommend(respBody: oidb_0x9de7.RspBody): Boolean {
-        return syncPkgReq(
-            "MQUpdateSvc_com_qq_gamecenter.web.OidbSvcTrpcJsapiTcp.0x94b9_3",
-            oidb_0x9de7.ReqBody().apply {
-                json.set(JSONObject().apply {
-                    put("source_info", JSONObject().apply {
-                        put("source_name", "qqlevel_task")
-                        put("source_ext", "")
-                    })
-                    put("jump_from", "qqlevel_task")
-                }.toString())
-            }.toByteArray(),
-            respBody,
-            "体验任一款小游戏15s 推荐列表"
-        )
-    }
-
     private fun syncMiniGameTiming(appId: String, hostScene: String): Boolean {
         val respBody = QWebRsp()
         return syncPkgReq(
@@ -164,16 +162,24 @@ open class LevelTaskManager : BaseFunction(
 
     // 2026年03月27日0点起 体验任一款小游戏15s
     open fun syncCompleteMiniGame0327(): Boolean {
-        val respBody = oidb_0x9de7.RspBody()
-        if (!syncMiniGameRecommend(respBody)) return false
-        val recommendJson = JSONObject(respBody.json.get())
-        val modules = recommendJson.getJSONArray("modules")
-        LogUtil.i("modules: ${modules.length()}")
+        val respJson = syncJsapiReq(
+            "MQUpdateSvc_com_qq_gamecenter.web.OidbSvcTrpcJsapiTcp.0x94b9_3",
+            JSONObject().apply {
+                put("source_info", JSONObject().apply {
+                    put("source_name", "qqlevel_task")
+                    put("source_ext", "")
+                })
+                put("jump_from", "qqlevel_task")
+            },
+            "获取小游戏列表"
+        )
+        val modules = respJson.getJSONArray("modules")
+        LogUtil.d("modules: ${modules.length()}")
         for (moduleIndex in 0 until modules.length()) {
             val module = modules.getJSONObject(moduleIndex)
             if (module.optInt("module_type") != 12) continue // 今日精选
             val infos = module.getJSONObject("app_list").getJSONArray("app_infos")
-            LogUtil.i("infos: ${infos.length()}")
+            LogUtil.d("infos: ${infos.length()}")
             for (position in 0 until infos.length()) {
                 val info = infos.getJSONObject(position)
                 LogUtil.d("info: $info")
@@ -197,6 +203,30 @@ open class LevelTaskManager : BaseFunction(
             respBody,
             "获取农场登录码"
         ) && FarmGateUtil.syncLogin(respBody.js_code.get())
+    }
+
+    // 2026年07月20日0点起 创建小游戏擂台并取得成绩
+    open fun syncCompleteArena0720(): Boolean {
+        val appId = "wx3986ff94accd31a9" // 一找一个准
+        syncJsapiReq(
+            "MQUpdateSvc_com_qq_gamecenter.web.OidbSvcTrpcJsapiTcp.0x94b9_104",
+            JSONObject().apply {
+                put("appids", JSONArray().apply {
+                    put(appId)
+                })
+            },
+            "发起小游戏授权"
+        )
+        syncJsapiReq(
+            "MQUpdateSvc_com_qq_gamecenter.web.OidbSvcTrpcJsapiTcp.0x94b9_96",
+            JSONObject().apply {
+                put("appid", appId)
+                put("source", 1)
+                put("from", "qqlevel_task")
+            },
+            "创建小游戏擂台"
+        )
+        return true
     }
 
     // 2026年07月20日0点起 完成视频任务获得加速时长
@@ -223,17 +253,12 @@ open class LevelTaskManager : BaseFunction(
 
     // 2026年09月16日0点起 去看免费小说
     open fun syncCompleteRead0916(): Boolean {
-        val respBody = oidb_0x9de7.RspBody()
-        return syncPkgReq(
+        syncJsapiReq(
             "MQUpdateSvc_com_qq_vip.web.OidbSvcTrpcJsapiTcp.0x9de7_0",
-            oidb_0x9de7.ReqBody().apply {
-                version.set(0)
-                type.set(0)
-                json.set("{}")
-            }.toByteArray(),
-            respBody,
+            JSONObject(),
             "去看免费小说"
-        ) && respBody.ret.get() == 0
+        )
+        return true
     }
 
     // 2026年11月17日12点起 QQ会员连续签到奖励
