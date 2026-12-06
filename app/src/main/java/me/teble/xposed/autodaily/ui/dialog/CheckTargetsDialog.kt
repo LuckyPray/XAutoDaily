@@ -69,6 +69,7 @@ fun CheckTargetsOverlayUI(
         "group" -> "群组"
         "guild" -> "频道"
         "intimateSpace" -> "亲密空间"
+        "lolArea" -> "LOL区服列表"
         else -> "对象"
     }
     val account = LocalHostAccount.current
@@ -219,6 +220,14 @@ private fun loadSelectionTargets(type: String): List<SelectionTarget> = when (ty
     "intimateSpace" -> FunctionPool.intimateSpaceManager.getInfoList().orEmpty().map {
         SelectionTarget(it.spaceId, it.name.ifBlank { it.spaceId })
     }
+    "lolArea" -> listOf(
+        1 to "艾欧尼亚", 2 to "比尔吉沃特", 3 to "祖安", 4 to "诺克萨斯", 5 to "班德尔城",
+        6 to "德玛西亚", 7 to "皮尔特沃夫", 8 to "战争学院", 9 to "弗雷尔卓德", 10 to "巨神峰",
+        11 to "雷瑟守备", 12 to "无畏先锋", 13 to "裁决之地", 14 to "黑色玫瑰", 15 to "暗影岛",
+        16 to "恕瑞玛", 17 to "钢铁烈阳", 18 to "水晶之痕", 19 to "均衡教派", 20 to "扭曲丛林",
+        21 to "教育网专区", 22 to "影流", 23 to "守望之海", 24 to "征服之海", 25 to "卡拉曼达",
+        26 to "巨龙之巢", 27 to "皮城警备", 30 to "男爵领域", 31 to "峡谷之巅"
+    ).map { (id, name) -> SelectionTarget(id.toString(), name) }
     else -> error("不支持的选择类型：$type")
 }
 

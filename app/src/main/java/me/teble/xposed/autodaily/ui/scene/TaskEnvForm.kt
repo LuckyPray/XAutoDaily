@@ -6,7 +6,7 @@ import java.math.BigInteger
 
 internal fun normalizeTaskEnvValue(env: TaskEnv, value: String): String =
     when (env.type) {
-        "friend", "group", "guild", "intimateSpace" -> parseSelectedIds(value).joinToString(",")
+        "friend", "group", "guild", "intimateSpace", "lolArea" -> parseSelectedIds(value).joinToString(",")
         else -> value
     }
 
@@ -29,7 +29,7 @@ internal fun taskEnvValueError(env: TaskEnv, value: String): String? {
         "randString" -> if (normalized.split("|").any { it.length > env.limit }) {
             "每段文字最多输入 ${env.limit} 个字符"
         } else null
-        "list", "friend", "group", "guild", "intimateSpace" -> if (normalized.split(",").size > env.limit) {
+        "list", "friend", "group", "guild", "intimateSpace", "lolArea" -> if (normalized.split(",").size > env.limit) {
             "最多填写 ${env.limit} 项"
         } else null
         else -> null
@@ -77,7 +77,7 @@ internal fun applyTaskEnvSelection(
     val (name, type, value) = result
     val env = envs.firstOrNull {
         it.isEditable && it.name == name && it.type == type &&
-            type in listOf("friend", "group", "guild", "intimateSpace")
+            type in listOf("friend", "group", "guild", "intimateSpace", "lolArea")
     } ?: return values
     return values + (name to normalizeTaskEnvValue(env, value))
 }

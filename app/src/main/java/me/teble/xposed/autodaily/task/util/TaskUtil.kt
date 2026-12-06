@@ -298,7 +298,7 @@ object TaskUtil {
                     env[it.name] = RandomEnv((confValue ?: defaultValue).split("|"))
                 }
 
-                "list", "friend", "group", "guild", "intimateSpace" -> {
+                "list", "friend", "group", "guild", "intimateSpace", "lolArea" -> {
                     val value = confValue ?: defaultValue
                     env[it.name] = value.split(",").toMutableList()
                 }
