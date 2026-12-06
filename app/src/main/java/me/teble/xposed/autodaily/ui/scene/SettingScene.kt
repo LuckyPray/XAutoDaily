@@ -18,8 +18,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.datetime.Clock
-import me.teble.xposed.autodaily.activity.common.ThemeViewModel
 import me.teble.xposed.autodaily.ui.composable.RoundedSnackbarHost
 import me.teble.xposed.autodaily.ui.composable.SelectionItem
 import me.teble.xposed.autodaily.ui.composable.SmallTitle
@@ -30,6 +28,7 @@ import me.teble.xposed.autodaily.ui.composable.XaScaffold
 import me.teble.xposed.autodaily.ui.graphics.SmootherShape
 import me.teble.xposed.autodaily.ui.layout.defaultNavigationBarPadding
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme.colors
+import me.teble.xposed.autodaily.utils.FileUtil
 import kotlin.system.exitProcess
 
 
@@ -108,13 +107,13 @@ fun SettingScene(
                 updateLogToXposed = viewmodel::updateLogToXposed,
                 updateDebugLog = viewmodel::updateDebugLog,
                 logSave = {
-                    logSaveLauncher.launch("XAutoDaily_${Clock.System.now()}.zip")
+                    logSaveLauncher.launch(FileUtil.createExportName("log"))
                 }
             )
             CommonLayout(onNavigateToTheme)
             BackupLayout(
                 configBackup = {
-                    configBackupLauncher.launch("XAutoDaily_config_${Clock.System.now()}.zip")
+                    configBackupLauncher.launch(FileUtil.createExportName("config"))
                 },
                 configRestore = {
                     restoreLauncher.launch("application/zip")

@@ -7,19 +7,26 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.provider.MediaStore
-import me.teble.xposed.autodaily.BuildConfig.*
+import me.teble.xposed.autodaily.BuildConfig.BUILD_TYPE
+import me.teble.xposed.autodaily.BuildConfig.VERSION_CODE
+import me.teble.xposed.autodaily.BuildConfig.VERSION_NAME
 import me.teble.xposed.autodaily.hook.base.hostContext
 import me.teble.xposed.autodaily.hook.config.Config
 import me.teble.xposed.autodaily.task.util.parseDateTime
 import me.teble.xposed.autodaily.task.util.timestamp
-import java.io.*
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import cn.hutool.core.io.FileUtil as HFileUtil
-
 
 object FileUtil {
 
@@ -34,8 +41,9 @@ object FileUtil {
         return@lazy dir
     }
 
-    private const val maxSingleLogSize = 4 * 1024 * 1024
-    private const val logKeepDays = 15
+    private const val MAX_SINGLE_LOG_SIZE = 4 * 1024 * 1024
+    private const val LOG_KEEP_DAYS = 15
+    private val exportTimeFormat = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS", Locale.CHINA)
 
     private val logFile: File
         get() {
@@ -46,10 +54,10 @@ object FileUtil {
                 }
                 return@lazy file
             }
-            if (file.length() > maxSingleLogSize) {
+            if (file.length() > MAX_SINGLE_LOG_SIZE) {
                 file.renameTo(File(logDir, "log_${LocalDateTime.now()}.log"))
                 file.createNewFile()
-                clearLog(logKeepDays)
+                clearLog(LOG_KEEP_DAYS)
             }
             return file
         }
@@ -74,10 +82,15 @@ object FileUtil {
     }
 
     @JvmStatic
+    fun createExportName(type: String): String {
+        return "XAutoDaily_${type}_${LocalDateTime.now().format(exportTimeFormat)}.zip"
+    }
+
+    @JvmStatic
     @Throws(RemoteException::class)
     fun saveLogs() {
         try {
-            val exportStream = exportOutputStream("XAutoDaily_${LocalDateTime.now()}.zip")
+            val exportStream = exportOutputStream(createExportName("log"))
             ZipOutputStream(exportStream).use { os ->
                 val comment = "XAutoDaily $BUILD_TYPE $VERSION_NAME ($VERSION_CODE)"
                 os.setComment(comment)
@@ -144,7 +157,6 @@ object FileUtil {
         dir.listFiles()?.forEach { zipAddFile(os, it, baseDir) }
     }
 
-
     @JvmStatic
     @Suppress("DEPRECATION")
     fun exportOutputStream(fileName: String): OutputStream {
@@ -174,7 +186,7 @@ object FileUtil {
 
     @JvmStatic
     fun backupConfig() {
-        val backupOutputStream = exportOutputStream("XAutoDaily_config_${LocalDateTime.now()}.zip")
+        val backupOutputStream = exportOutputStream(createExportName("config"))
         val configDir = Config.mmkvDir
         val configFiles = listConfigFiles(configDir)
         ZipOutputStream(backupOutputStream).use { os ->
