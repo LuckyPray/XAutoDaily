@@ -2,6 +2,7 @@ package me.teble.xposed.autodaily.shizuku
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
@@ -95,9 +96,11 @@ class UserService(private val context: Context) : IUserService.Stub() {
         }
         worker.scheduleWithFixedDelay({
             synchronized(guard) {
-                runCatching { watch() }.onFailure { Log.e("XALog", "任务保护清理失败，将重试", it) }
                 if (initialized) {
                     runCatching { reconcileAlarms() }.onFailure { Log.e("XALog", "登记特权预唤醒失败，将重试", it) }
+                }
+                runCatching { watch() }.onFailure { Log.e("XALog", "任务保护清理失败，将重试", it) }
+                if (initialized) {
                     runCatching { offerRunningHosts() }.onFailure { Log.w("XALog", "宿主 Binder 交接失败，将重试", it) }
                 }
             }
@@ -522,13 +525,34 @@ class UserService(private val context: Context) : IUserService.Stub() {
         reconcileAlarms()
     }
 
+    /**
+     * 核对守护启动时加载的 APK。模块被替换或移除后退出当前实例，由模块本体重新绑定。
+     */
+    private fun requireCurrentApkPath(): String {
+        val loadedPath = checkNotNull(daemonInfo.getString("daemonApkPath"))
+        val installed = try {
+            context.packageManager.getPackageInfo(BuildConfig.APPLICATION_ID, 0)
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
+        val installedPath = installed?.applicationInfo?.sourceDir
+        if (installedPath == loadedPath && installed.lastUpdateTime == daemonInfo.getLong("daemonUpdatedAt") &&
+            File(loadedPath).isFile) return loadedPath
+
+        Log.i("XALog", "模块安装已变化，旧守护退出 pid=${Process.myPid()} loaded=$loadedPath installed=$installedPath")
+        // 新守护会读取租约和唤醒计划，旧实例只关闭自己的闹钟辅助进程。
+        alarms?.close()
+        exitProcess(0)
+    }
+
     private fun reconcileAlarms() {
         if (stopping) return
+        val apkPath = requireCurrentApkPath()
         if (alarms?.alive != true) {
             alarms?.close(); alarms = null; armed.clear()
             // 即使当前没有计划任务，也保留辅助进程的管道，用于守护异常退出后的恢复。
             if (WakeProtocol.hosts.none(::enabled)) return
-            alarms = DaemonAlarmBackend(context, userId) { token, release ->
+            alarms = DaemonAlarmBackend(context, userId, apkPath) { token, release ->
                 worker.execute {
                     try { synchronized(guard) { alarmFired(token) } }
                     catch (e: Exception) { Log.e("XALog", "守护预唤醒失败", e) }

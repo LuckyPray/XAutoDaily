@@ -12,10 +12,10 @@ import java.util.concurrent.TimeUnit
 /**
  * 管理特权闹钟辅助进程，调用方须持有守护锁；管道确认回包不获取该锁，避免相互等待。
  */
-internal class DaemonAlarmBackend(context: Context, userId: Int, private val fired: (String, () -> Unit) -> Unit) {
+internal class DaemonAlarmBackend(context: Context, userId: Int, apkPath: String, private val fired: (String, () -> Unit) -> Unit) {
     private val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val child = ProcessBuilder("/system/bin/app_process", "/system/bin", DaemonAlarmProcess::class.java.name, userId.toString())
-        .apply { environment()["CLASSPATH"] = context.applicationInfo.sourceDir }.start()
+        .apply { environment()["CLASSPATH"] = apkPath }.start()
     private val output = DataOutputStream(child.outputStream)
     private val ready = CompletableFuture<Int>()
     private val responses = ConcurrentHashMap<String, CompletableFuture<Unit>>()
