@@ -88,7 +88,7 @@ object TaskUtil {
                     val nextTime = CronPatternUtil.nextDateAfter(
                         TimeZone.getTimeZone("GMT+8"),
                         CronPattern(realCron),
-                        Date(TimeUtil.cnTimeMillis() + 1),
+                        Date((TimeUtil.cnTimeMillis() / 1_000 + 1) * 1_000),
                         true
                     )!!
                     task.nextShouldExecTime = Date(nextTime.time + TimeUtil.offsetTime).format()
@@ -140,7 +140,7 @@ object TaskUtil {
             val nextTime = CronPatternUtil.nextDateAfter(
                 TimeZone.getTimeZone("GMT+8"),
                 CronPattern(realCron),
-                Date(TimeUtil.cnTimeMillis() + 1),
+                Date((TimeUtil.cnTimeMillis() / 1_000 + 1) * 1_000),
                 true
             )!!
             task.nextShouldExecTime = Date(nextTime.time + TimeUtil.offsetTime).format()
