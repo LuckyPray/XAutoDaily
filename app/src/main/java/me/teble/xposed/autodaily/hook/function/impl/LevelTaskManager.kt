@@ -12,6 +12,12 @@ import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e99
 import me.teble.xposed.autodaily.hook.oidb.cmd.oidb_0x9e9a
 import me.teble.xposed.autodaily.hook.oidb.protocol.FarmTaskProtocol.FastLoginReq
 import me.teble.xposed.autodaily.hook.oidb.protocol.FarmTaskProtocol.FastLoginRsp
+import me.teble.xposed.autodaily.hook.oidb.protocol.FriendFeedProtocol.CookieEntry
+import me.teble.xposed.autodaily.hook.oidb.protocol.FriendFeedProtocol.FeedListRsp
+import me.teble.xposed.autodaily.hook.oidb.protocol.FriendFeedProtocol.GetFriendFeedsReq
+import me.teble.xposed.autodaily.hook.oidb.protocol.FriendFeedProtocol.UnionId
+import me.teble.xposed.autodaily.hook.oidb.protocol.FriendFeedProtocol.VisitRecord
+import me.teble.xposed.autodaily.hook.oidb.protocol.FriendFeedProtocol.VisitReq
 import me.teble.xposed.autodaily.hook.oidb.protocol.MiniGameProtocol
 import me.teble.xposed.autodaily.hook.oidb.protocol.QWebProtocol
 import me.teble.xposed.autodaily.hook.oidb.protocol.QWebProtocol.QWebReq
@@ -141,6 +147,76 @@ open class LevelTaskManager : BaseFunction(
             respBody,
             "参与盲盒签并成功发布至空间"
         ) && respBody.retCode.get() == 0L
+    }
+
+    private fun syncFriendFeedReq(cmdString: String, reqBody: MessageMicro<*>, respBody: MessageMicro<*>? = null) {
+        val request = OidbUtil.makePkg(
+            cmdString,
+            QWebReq().apply {
+                mergeFrom(ServletUtil.encodeReq(-1L, reqBody.toByteArray()))
+                Extinfo.add(QWebProtocol.Entry().apply {
+                    key.set("fc-appid")
+                    value.set("101")
+                })
+            }.toByteArray()
+        ).apply {
+            attributes["attr_key_nt_kernel_flag"] = 32
+        }
+        val response = syncRequest(request, "浏览好友动态")
+        if (response.resultCode != 1000) throw RuntimeException("浏览好友动态: $cmdString, resultCode=${response.resultCode}")
+        val result = QWebRsp().apply { mergeFrom(response.wupBuffer) }
+        if (result.retCode.get() != 0L) throw RuntimeException("浏览好友动态: $cmdString, retCode=${result.retCode.get()}")
+        respBody?.mergeFrom(result.busiBuff.get().toByteArray())
+    }
+
+    // 2024年11月20日0点起 浏览十条空间好友动态
+    open fun syncCompleteFriendFeed1120(): Boolean {
+        val account = QApplicationUtil.requireAccount()
+        return QApplicationUtil.withAccount(account) {
+            val result = FeedListRsp()
+            syncFriendFeedReq(
+                "QzoneV4Service.trpc.qzone.feeds_reader.FeedsReader.GetFriendFeeds",
+                GetFriendFeedsReq().apply {
+                    haveRecommendFeed.set(true)
+                    feedsMod.set(2)
+                    splitMod.set(0)
+                    directType.set(1)
+                }, result
+            )
+            val seen = HashSet<String>()
+            val selected = result.feeds.get().mapIndexedNotNull { position, envelope ->
+                val feed = envelope.feed
+                val id = feed.common.unionId.get()
+                val key = UnionId().apply { mergeFrom(id.toByteArray()) }.key.get()
+                val feedCookies = feed.report.cookies.get().associate { it.key.get() to it.value.get() }
+                if (key.isBlank() || feedCookies.isEmpty() || feedCookies.containsKey(49) || !seen.add(key)) null
+                else VisitRecord().apply {
+                    unionId.set(id)
+                    transfer.set(feed.transfer.get())
+                    eventType.set(3)
+                    pageType.set(3)
+                    this.position.set(position)
+                    feedCookies.forEach { (key, value) ->
+                        this.cookies.add(CookieEntry().apply {
+                            this.key.set(key)
+                            this.value.set(value)
+                        })
+                    }
+                }
+            }.take(10)
+            if (selected.isEmpty()) throw RuntimeException("浏览好友动态: 列表没有可用于上报的数据")
+            val now = System.currentTimeMillis() / 1000
+            syncFriendFeedReq(
+                "QzoneV4Service.trpc.qzone.client_report.VisitReporter.ReportVisit",
+                VisitReq().apply {
+                    selected.forEach { item ->
+                        item.time.set(now)
+                        records.add(item)
+                    }
+                }
+            )
+            true
+        }
     }
 
     private fun syncMiniGameTiming(appId: String, hostScene: String): Boolean {
