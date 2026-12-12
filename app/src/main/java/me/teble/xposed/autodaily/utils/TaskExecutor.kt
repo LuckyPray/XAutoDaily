@@ -6,6 +6,7 @@ import android.os.Message
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -42,7 +43,7 @@ object TaskExecutor {
     const val CORE_SERVICE_TOAST_FLAG = "XAutoDaily:core_service_toast_flag"
 
     private val lock = ReentrantLock()
-    private val scope = CoroutineScope(Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     const val EXEC_TASK = 1
     const val AUTO_EXEC = 2
     const val START_CRON = 3
@@ -71,14 +72,6 @@ object TaskExecutor {
         }
     }
 
-    fun cancelRun(runId: String, reason: String) {
-        active?.control?.takeIf { it.id == runId }?.cancel(reason)
-    }
-
-    fun cancelActiveRun(reason: String) {
-        active?.control?.cancel(reason)
-    }
-
     fun runTasks(userExec: Boolean) = requestRun(userExec, null)
 
     private fun requestRun(userExec: Boolean, requestedAccount: HostAccountSession?) {
@@ -88,7 +81,7 @@ object TaskExecutor {
                 val account = QApplicationUtil.refreshAccount()
                 if (account == null) {
                     active?.control?.cancelIfAccountChanged()
-                    if (userExec) ToastUtil.send("宿主账号尚未就绪")
+                    if (userExec) ToastUtil.send("账号尚未登录或仍在初始化")
                     return@launch
                 }
                 if (requestedAccount != null && requestedAccount !== account) return@launch
@@ -116,7 +109,7 @@ object TaskExecutor {
         }
         if (previous.trigger.account !== trigger.account) {
             previous.control.cancel(TaskRunControl.ACCOUNT_CHANGED)
-            if (trigger.userExec) ToastUtil.send("上一账号的签到结束后开始")
+            if (trigger.userExec) ToastUtil.send("等待上一账号签到结束后自动开始")
         } else if (trigger.userExec) {
             ToastUtil.send("已有任务正在执行")
         } else {
@@ -135,13 +128,14 @@ object TaskExecutor {
         val (account, userExec) = run.trigger
         val control = run.control
         var protection: Job? = null
+        val attemptedTaskIds = mutableSetOf<String>()
         try {
             control.withAccount(account) {
                 if (!ConfUnit.globalEnable) {
                     if (userExec) ToastUtil.send("未启用总开关，跳过执行")
                     return@withAccount
                 }
-                executorTask(ConfigUtil.loadSaveConf(), control) {
+                executorTask(ConfigUtil.loadSaveConf(), control, attemptedTaskIds) {
                     protection = HostDaemonClient.protect(control.id)
                     if (userExec) ToastUtil.send("开始执行签到") else LogUtil.i("定时执行 run=${control.id}")
                 }
@@ -152,37 +146,58 @@ object TaskExecutor {
             else LogUtil.e(e, "本次任务已停止")
             if (userExec) ToastUtil.send("任务停止: ${e.message}", true)
         } finally {
+            var startedNext = false
             try {
                 val remaining = control.workers
                 if (remaining != null && !remaining.isTerminated) {
                     protection?.cancel()
-                    while (!remaining.awaitTermination(1, TimeUnit.SECONDS)) delay(100)
-                }
-                val publication = TaskSchedulePublisher.afterRun(account)
-                val currentProtection = protection
-                if (currentProtection != null && QApplicationUtil.sessions.value === account) {
-                    scope.launch {
-                        try {
-                            withTimeoutOrNull(3_000) { publication.join() }
-                        } finally {
-                            currentProtection.cancel()
-                        }
+                    var waited = 0
+                    while (!remaining.awaitTermination(1, TimeUnit.SECONDS) && ++waited < 15) {
+                        delay(100)
                     }
-                    protection = null
+                    if (!remaining.isTerminated) {
+                        LogUtil.w("部分任务工作线程未能在限定时间内结束，强制结束本批运行状态")
+                    }
                 }
             } finally {
-                protection?.cancel()
                 synchronized(runLock) {
                     active = null
                     val next = pending
                     pending = null
-                    if (next != null && next.account === QApplicationUtil.sessions.value) startLocked(next)
+                    if (next != null && next.account === QApplicationUtil.sessions.value) {
+                        startLocked(next)
+                        startedNext = true
+                    }
+                }
+                val currentProtection = protection
+                protection = null
+                if (!startedNext) {
+                    // 必须在清空 active 并完成批次交接后再触发 afterRun()，否则 publish() 会看到 isRunning == true 而跳过发布。
+                    val publication = TaskSchedulePublisher.afterRun(account, attemptedTaskIds.toSet())
+                    if (currentProtection != null && QApplicationUtil.sessions.value === account) {
+                        scope.launch {
+                            try {
+                                withTimeoutOrNull(3_000) { publication.join() }
+                            } finally {
+                                currentProtection.cancel()
+                            }
+                        }
+                    } else {
+                        currentProtection?.cancel()
+                    }
+                } else {
+                    currentProtection?.cancel()
                 }
             }
         }
     }
 
-    private suspend fun executorTask(conf: TaskProperties, control: TaskRunControl, protect: suspend () -> Unit) {
+    private suspend fun executorTask(
+        conf: TaskProperties,
+        control: TaskRunControl,
+        attemptedTaskIds: MutableSet<String>,
+        protect: suspend () -> Unit,
+    ) {
         val needExecGroups = mutableListOf<TaskGroup>()
         val dueTasks = mutableListOf<String>()
         var enabledTaskCount = 0
@@ -203,6 +218,7 @@ object TaskExecutor {
                         blockedTaskCount++
                     } else {
                         dueTasks.add(name)
+                        attemptedTaskIds.add(task.id)
                         hasEligibleTask = true
                     }
                 }

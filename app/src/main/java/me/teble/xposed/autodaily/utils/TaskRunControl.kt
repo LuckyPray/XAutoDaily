@@ -14,7 +14,8 @@ import java.util.concurrent.TimeUnit
  */
 class TaskRunControl(val id: String, durationMs: Long) {
     private val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(durationMs)
-    private val stopSignal = Job()
+    @PublishedApi
+    internal val stopSignal = Job()
     @Volatile
     private var account: HostAccountSession? = null
     internal var workers: ExecutorService? = null
@@ -39,8 +40,8 @@ class TaskRunControl(val id: String, durationMs: Long) {
     }
 
     fun check() {
-        if (System.nanoTime() - deadline >= 0) cancel("任务运行超过时限")
-        if (Thread.currentThread().isInterrupted) cancel("任务线程被中断")
+        if (System.nanoTime() - deadline >= 0) cancel("任务执行超时")
+        if (Thread.currentThread().isInterrupted) cancel("任务已中断")
         if (cancelled == null) cancelIfAccountChanged()
         cancelled?.let { throw CancellationException(it) }
     }
@@ -72,12 +73,13 @@ class TaskRunControl(val id: String, durationMs: Long) {
         try { check(); return block() } finally { current.remove() }
     }
     companion object {
-        internal const val ACCOUNT_CHANGED = "登录会话已变更，本批任务已停止"
-        private val current = ThreadLocal<TaskRunControl>()
+        internal const val ACCOUNT_CHANGED = "账号已切换，当前签到已停止"
+        @PublishedApi
+        internal val current = ThreadLocal<TaskRunControl>()
         fun ensureActive() { current.get()?.check() }
 
         /** 在阻塞操作及其结果读取期间保留取消回调，操作结束后立即解除关联。 */
-        internal fun <T> withCancelHandler(onCancel: () -> Unit, block: () -> T): T {
+        internal inline fun <T> withCancelHandler(noinline onCancel: () -> Unit, block: () -> T): T {
             val control = current.get() ?: return block()
             val handler = control.stopSignal.invokeOnCompletion { onCancel() }
             val result = try {

@@ -8,13 +8,16 @@ import me.teble.xposed.autodaily.hook.function.base.BaseFunction
 import me.teble.xposed.autodaily.hook.function.base.FunctionInitException
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.utils.LogUtil
+import me.teble.xposed.autodaily.utils.TaskRunControl
 import me.teble.xposed.autodaily.utils.getFields
 import me.teble.xposed.autodaily.utils.getMethods
 import mqq.app.api.IRuntimeService
 import mqq.manager.TicketManager
 import java.lang.reflect.Proxy
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 open class TicketManager : BaseFunction(
     TAG = "TicketManager"
@@ -73,39 +76,56 @@ open class TicketManager : BaseFunction(
     }
 
     open fun getSuperkey(): String? {
-        thirdSigClass?.let { QApplicationUtil.appRuntime.getRuntimeService(it, "all") }?.let { service ->
+        val account = QApplicationUtil.requireAccount()
+        thirdSigClass?.let { account.runtime.getRuntimeService(it, "all") }?.let { service ->
             LogUtil.d("getSuperKey use thirdSigService: ${service.javaClass}")
-            val countDownLatch = CountDownLatch(1)
-            var superKey: String? = null
-            try {
-                val getSuperKeyMethod = service.getMethods(false).first {
-                    it.name == "getSuperKey"
-                }
-                val callbackClass = getSuperKeyMethod.parameterTypes.last()
+            val completion = CompletableFuture<String?>()
+            val listener = account.onInvalidated { completion.cancel(false) }
+            val superKey = try {
+                TaskRunControl.withCancelHandler({ completion.cancel(false) }) {
+                    val getSuperKeyMethod = service.getMethods(false).first {
+                        it.name == "getSuperKey"
+                    }
+                    val callbackClass = getSuperKeyMethod.parameterTypes.last()
 
-                val callback = Proxy.newProxyInstance(hostClassLoader, arrayOf(callbackClass)) { _, method, args ->
-                    runCatching {
-                        if (args.size == 2) { // onFail
-                            LogUtil.d("getSuperKey fail, code: ${args[0]}, msg: ${args[1]}")
-                        } else { // onSuccess
-                            val thirdSigInfo = args[0]
-                            val fields = thirdSigInfo.getFields(false)
-                                .filter { it.type == ByteArray::class.java }
-                            val sigField = fields.sortedBy { it.name }.first()
-                            sigField.isAccessible = true
-                            val sig = sigField.get(thirdSigInfo)
-                            superKey = String(sig as ByteArray)
+                    val callback = Proxy.newProxyInstance(hostClassLoader, arrayOf(callbackClass)) { _, _, args ->
+                        runCatching {
+                            if (args.size == 2) { // onFail
+                                LogUtil.d("getSuperKey fail, code: ${args[0]}, msg: ${args[1]}")
+                                completion.complete(null)
+                            } else { // onSuccess
+                                val thirdSigInfo = args[0]
+                                val fields = thirdSigInfo.getFields(false)
+                                    .filter { it.type == ByteArray::class.java }
+                                val sigField = fields.sortedBy { it.name }.first()
+                                sigField.isAccessible = true
+                                val sig = sigField.get(thirdSigInfo)
+                                completion.complete(String(sig as ByteArray))
+                            }
+                        }.onFailure {
+                            LogUtil.e(it, "new getSuperKey")
+                            completion.complete(null)
                         }
-                        countDownLatch.countDown()
-                    }.onFailure {
-                        LogUtil.e(it, "new getSuperKey")
+                    }
+                    account.checkCurrent()
+                    getSuperKeyMethod.invoke(service, account.uin, 16, callback)
+                    try {
+                        completion.get(15_000L, TimeUnit.MILLISECONDS)
+                    } catch (_: TimeoutException) {
+                        null
                     }
                 }
-                getSuperKeyMethod.invoke(service, QApplicationUtil.currentUin, 16, callback)
-
-                countDownLatch.await(15000L, TimeUnit.MILLISECONDS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
             } catch (_: Throwable) {
+                null
+            } finally {
+                listener.dispose()
             }
+            account.checkCurrent()
             superKey?.let { return it }
         }
         return getTicketManager().getSuperkey(uin)
@@ -116,36 +136,54 @@ open class TicketManager : BaseFunction(
     }
 
     open fun getPskey(domain: String): String? {
+        val account = QApplicationUtil.requireAccount()
         pskeyClass?.let {
-            runCatching { QApplicationUtil.appRuntime.getRuntimeService(it, "all") }.getOrNull()
+            runCatching { account.runtime.getRuntimeService(it, "all") }.getOrNull()
         }?.let { manager ->
             LogUtil.d("getPskey use pskeyManager: ${manager.javaClass}")
-            val countDownLatch = CountDownLatch(1)
-            var psKey: String? = null
-            try {
-                val getPskeyMethod = manager.getMethods(false).first {
-                    it.name == "getPskey"
-                }
-                val callbackClass = getPskeyMethod.parameterTypes.last()
+            val completion = CompletableFuture<String?>()
+            val listener = account.onInvalidated { completion.cancel(false) }
+            val psKey = try {
+                TaskRunControl.withCancelHandler({ completion.cancel(false) }) {
+                    val getPskeyMethod = manager.getMethods(false).first {
+                        it.name == "getPskey"
+                    }
+                    val callbackClass = getPskeyMethod.parameterTypes.last()
 
-                val callback = Proxy.newProxyInstance(hostClassLoader, arrayOf(callbackClass)) { _, method, args ->
-                    runCatching {
-                        if (args.size == 2) { // onFail
-                            LogUtil.d("getPskey fail, code: ${args[0]}, msg: ${args[1]}")
-                        } else { // onSuccess
-                            val map = args[0] as Map<String, String>
-                            psKey = map[domain]
+                    val callback = Proxy.newProxyInstance(hostClassLoader, arrayOf(callbackClass)) { _, _, args ->
+                        runCatching {
+                            if (args.size == 2) { // onFail
+                                LogUtil.d("getPskey fail, code: ${args[0]}, msg: ${args[1]}")
+                                completion.complete(null)
+                            } else { // onSuccess
+                                @Suppress("UNCHECKED_CAST")
+                                val map = args[0] as Map<String, String>
+                                completion.complete(map[domain])
+                            }
+                        }.onFailure {
+                            LogUtil.e(it, "new getPskey")
+                            completion.complete(null)
                         }
-                        countDownLatch.countDown()
-                    }.onFailure {
-                        LogUtil.e(it, "new getPskey")
+                    }
+                    account.checkCurrent()
+                    getPskeyMethod.invoke(manager, arrayOf(domain), callback)
+                    try {
+                        completion.get(15_000L, TimeUnit.MILLISECONDS)
+                    } catch (_: TimeoutException) {
+                        null
                     }
                 }
-                getPskeyMethod.invoke(manager, arrayOf(domain), callback)
-
-                countDownLatch.await(15000L, TimeUnit.MILLISECONDS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
             } catch (_: Throwable) {
+                null
+            } finally {
+                listener.dispose()
             }
+            account.checkCurrent()
             psKey?.let { return it }
         }
         return getTicketManager().getPskey(uin, domain)

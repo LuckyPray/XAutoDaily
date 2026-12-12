@@ -41,7 +41,7 @@ object ServletPool {
     /** 同一会话沿用宿主容器中的接收器，防止重复初始化替换正在等待回包的实例。 */
     internal fun <T : BaseServlet> getServlet(account: HostAccountSession, servletClass: Class<T>): T {
         val container = account.runtime.invoke("getServletContainer") as? ServletContainer
-            ?: throw CancellationException("当前账号的任务回调容器尚未就绪")
+            ?: throw CancellationException("账号尚未初始化完成，请稍后重试")
         val managed = container.fieldValueAs<ConcurrentHashMap<String, Servlet>>("managedServlet")!!
         // 等待宿主运行环境时不持有登记锁；若另一线程已替换接收器，则重新核对会话。
         while (true) {

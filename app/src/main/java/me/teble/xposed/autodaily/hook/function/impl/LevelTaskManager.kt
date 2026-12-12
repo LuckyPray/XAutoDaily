@@ -204,7 +204,7 @@ open class LevelTaskManager : BaseFunction(
                     }
                 }
             }.take(10)
-            if (selected.isEmpty()) throw RuntimeException("浏览好友动态: 列表没有可用于上报的数据")
+            if (selected.isEmpty()) throw RuntimeException("浏览好友动态: 未获取到可上报的动态")
             val now = System.currentTimeMillis() / 1000
             syncFriendFeedReq(
                 "QzoneV4Service.trpc.qzone.client_report.VisitReporter.ReportVisit",

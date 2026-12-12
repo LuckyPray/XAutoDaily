@@ -32,7 +32,7 @@ open class MiniLoginManager : BaseFunction(
     open fun syncGetLoginCode(miniAppId: String): String {
         val response = FromServiceMsgHook.awaitReply(loginRequest(miniAppId))
             ?: throw TaskTimeoutException("尝试小程序登录，获取js_code超时")
-        return checkNotNull(ServiceMsgParseUtil.parseLoginCode(response)) { "小程序登录响应缺少结果" }
+        return checkNotNull(ServiceMsgParseUtil.parseLoginCode(response)) { "小程序登录返回为空" }
     }
 
     private fun loginRequest(miniAppId: String): ToServiceMsg {

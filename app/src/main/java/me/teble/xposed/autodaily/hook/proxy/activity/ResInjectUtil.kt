@@ -30,13 +30,13 @@ fun injectRes(res: Resources = hostContext.resources) {
 
     // 仅登记明确注入过模块资源的 Resources，在后续 setImpl 重建主题前补充模块资源，
     // 同时覆盖窗口移动时未通知 Activity 的资源替换情况。
-    LegacyResourceHook.install()
-    LegacyResourceInjector.inject(res, modulePath)
     try {
+        LegacyResourceHook.install()
+        LegacyResourceInjector.inject(res, modulePath)
         // 尝试读取模块资源，验证注入结果。
         LogUtil.log("Resources injection result: ${res.getString(R.string.res_inject_success)}")
-    } catch (e: Resources.NotFoundException) {
-        // 记录模块资源读取失败的原因。
+    } catch (e: Throwable) {
+        // 模块覆盖安装后未重启宿主时旧路径可能已失效，记录日志而非崩溃宿主。
         LogUtil.e(e, "Resources injection failed!")
     }
 }

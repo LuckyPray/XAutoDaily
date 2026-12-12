@@ -23,7 +23,7 @@ internal class HostAccountSession(val runtime: AppRuntime, val uin: Long) {
     fun isCurrent(): Boolean = QApplicationUtil.refreshAccount() === this
 
     fun checkCurrent() {
-        if (!isCurrent()) throw CancellationException("请求所属的登录会话已变更")
+        if (!isCurrent()) throw CancellationException("账号已切换，请重试")
     }
 
     fun onInvalidated(action: () -> Unit) = lifetime.invokeOnCompletion { action() }
@@ -35,7 +35,9 @@ object QApplicationUtil {
 
     val application = hostApp as BaseApplicationImpl
     private val observed = MutableStateFlow<HostAccountSession?>(null)
+    private val initialized = MutableStateFlow(false)
     internal val sessions = observed.asStateFlow()
+    internal val sessionsInitialized = initialized.asStateFlow()
     private val operation = ThreadLocal<HostAccountSession>()
 
     private fun boundAccount() = TaskRunControl.boundAccount() ?: operation.get()
@@ -63,6 +65,7 @@ object QApplicationUtil {
                 else -> HostAccountSession(runtime, uin)
             }
             if (observed.compareAndSet(previous, account)) {
+                initialized.value = true
                 if (previous !== account) previous?.invalidate()
                 return account
             }
@@ -73,12 +76,12 @@ object QApplicationUtil {
         boundAccount()?.also { it.checkCurrent() } ?: refreshAccount()
 
     internal fun requireAccount(): HostAccountSession =
-        currentAccount() ?: throw CancellationException("宿主账号尚未就绪")
+        currentAccount() ?: throw CancellationException("账号尚未登录或仍在初始化")
 
     /** 为一次同步操作固定账号，包含嵌套调用及配置读写，丢弃换号后返回的结果。 */
     internal fun <T> withAccount(owner: HostAccountSession, block: () -> T): T {
         val bound = boundAccount()
-        if (bound != null && bound !== owner) throw CancellationException("操作所属的登录会话已变更")
+        if (bound != null && bound !== owner) throw CancellationException("账号已切换，请重试")
         owner.checkCurrent()
         val previous = operation.get()
         operation.set(owner)

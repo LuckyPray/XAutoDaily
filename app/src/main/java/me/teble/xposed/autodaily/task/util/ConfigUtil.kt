@@ -104,11 +104,24 @@ object ConfigUtil {
                 LogUtil.w("配置版本尚未同步，预期 v$expectedVersion，实际 v${config.version}")
                 return "配置 v$expectedVersion 尚未同步，请稍后重试"
             }
-            lock.withLock {
-                val currentVersion = loadSaveConf().version
-                if (config.version <= currentVersion) return "当前配置已是 v$currentVersion"
-                saveConfFile(encoded, config)
-                ConfUnit.needShowUpdateLog = true
+            var scheduleChanged = false
+            val alreadyCurrent = lock.withLock {
+                val (current, defaultSaved) = loadSaveConfLocked()
+                scheduleChanged = defaultSaved
+                if (config.version <= current.version) {
+                    current.version
+                } else {
+                    saveConfFile(encoded, config)
+                    ConfUnit.needShowUpdateLog = true
+                    scheduleChanged = true
+                    null
+                }
+            }
+            if (scheduleChanged) {
+                TaskScheduleEvents.changed()
+            }
+            if (alreadyCurrent != null) {
+                return "当前配置已是 v$alreadyCurrent"
             }
             val message = "配置已更新至 v${config.version}"
             LogUtil.i(message)
@@ -135,29 +148,39 @@ object ConfigUtil {
     private fun saveConfFile(encConfStr: String, config: TaskProperties) {
         ConfUnit.encConfStr = encConfStr
         _conf = config
-        TaskScheduleEvents.changed()
     }
 
     private fun getDefaultConf(): String {
         return getTextFromModuleAssets("default_conf")
     }
 
-    fun loadSaveConf(): TaskProperties = lock.withLock {
-        _conf?.let { return@withLock it }
+    fun loadSaveConf(): TaskProperties {
+        val (conf, saved) = lock.withLock { loadSaveConfLocked() }
+        // 在释放 ConfigUtil.lock 后再通知调度器，避免与 TaskSchedulePublisher 形成锁顺序反转。
+        if (saved && !lock.isHeldByCurrentThread) {
+            TaskScheduleEvents.changed()
+        }
+        return conf
+    }
+
+    private fun loadSaveConfLocked(): Pair<TaskProperties, Boolean> {
+        _conf?.let { return it to false }
         var conf: TaskProperties? = loadConf()
         val encodeConfig = getDefaultConf()
         val defaultConf = loadConf(encodeConfig)
         defaultConf ?: let {
             LogUtil.w("加载默认配置失败")
             ToastUtil.send("加载默认配置失败")
-            return@withLock TaskProperties(0, 0, persistentListOf(), persistentListOf())
+            return TaskProperties(0, 0, persistentListOf(), persistentListOf()) to false
         }
+        var saved = false
         if (conf == null) {
             conf = defaultConf
             ToastUtil.send("配置文件不存在/加载失败，正在解压默认配置，详情请看日志")
             LogUtil.i("defaultConf version -> ${defaultConf.version}")
             saveConfFile(encodeConfig, defaultConf)
             ConfUnit.needShowUpdateLog = true
+            saved = true
         } else {
             // 配置正常加载，表示配置版本与当前model一致，判断内置文件版本是否需要覆盖当前配置
             // 内置配置版本与本地配置版本一致的情况，如果hashcode不一致，内置覆盖本地
@@ -169,10 +192,11 @@ object ConfigUtil {
                 conf = defaultConf
                 saveConfFile(encodeConfig, defaultConf)
                 ToastUtil.send("正在解压内置配置文件，如有选项更新，请前往配置目录进行勾选")
+                saved = true
             }
         }
         _conf = conf
-        conf
+        return conf to saved
     }
 
     private fun loadConf(): TaskProperties? {
@@ -235,6 +259,32 @@ object ConfigUtil {
         return meta
     }
 
+    internal data class TaskSchedulePeek(val due: Boolean, val nextShouldExecTime: String)
+
+    /** 按当前时间和任务最新 cron 参数计算下一次应执行时间（不写入 MMKV）。 */
+    internal fun computeNextExecTime(task: Task): String {
+        val realCron = TaskUtil.getRealCron(task)
+        val currDate = Date((TimeUtil.cnTimeMillis() / 1_000 + 1) * 1_000)
+        val time = CronPatternUtil.nextDateAfter(
+            TimeZone.getTimeZone("GMT+8"),
+            CronPattern(realCron),
+            currDate,
+            true,
+        )!!
+        return Date(time.time + TimeUtil.offsetTime).format()
+    }
+
+    /** 只读计算任务当前是否到期及下次计划执行时间，不产生 MMKV 写入副作用。 */
+    internal fun peekTaskSchedule(task: Task): TaskSchedulePeek? {
+        if (!task.enable) return null
+        val lastExecTime = parseDate(task.lastExecTime)
+        val nowStr = TimeUtil.getCNDate().format()
+        val nextShouldExecTime = task.nextShouldExecTime ?: computeNextExecTime(task)
+        val due = (lastExecTime == null && nextShouldExecTime.substring(0, 10) != nowStr.substring(0, 10))
+            || nextShouldExecTime <= nowStr
+        return TaskSchedulePeek(due, nextShouldExecTime)
+    }
+
     fun checkExecuteTask(task: Task): Boolean {
         val enabled = task.enable
         if (!enabled) {
@@ -245,21 +295,12 @@ object ConfigUtil {
         // 不保证一定在有效时间内执行
         val now = TimeUtil.getCNDate()
         val nextShouldExecTime =
-            task.nextShouldExecTime ?: let {
-                val realCron = TaskUtil.getRealCron(task)
-                ///////////////////////////////////////////////////////////////////////////////////////
-                val currDate = Date(TimeUtil.cnTimeMillis() + 1)
-                val time = CronPatternUtil.nextDateAfter(
-                    TimeZone.getTimeZone("GMT+8"),
-                    CronPattern(realCron),
-                    currDate,
-                    true)!!
-                task.nextShouldExecTime = Date(time.time - TimeUtil.offsetTime).format()
-                Date(time.time + TimeUtil.offsetTime).format()
+            task.nextShouldExecTime ?: computeNextExecTime(task).also {
+                task.nextShouldExecTime = it
             }
         lastExecTime ?: let {
             // 第一次执行任务，如果下次执行时间不在当天，则立即执行
-            if (task.nextShouldExecTime?.substring(0, 10) != now.format().substring(0, 10)) {
+            if (nextShouldExecTime.substring(0, 10) != now.format().substring(0, 10)) {
                 return true
             }
         }

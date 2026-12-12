@@ -12,18 +12,21 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** 仅将回包交给发起请求的登录会话。序号跨接收器分配，超时、取消及发送失败均移除等待者。 */
 internal class PendingResponses {
-    private class Pending(val uin: String, val command: String, val reply: CompletableFuture<FromServiceMsg>)
+    @PublishedApi
+    internal class Pending(val uin: String, val command: String, val reply: CompletableFuture<FromServiceMsg>)
 
     companion object {
-        private val nextSequence = AtomicInteger()
+        @PublishedApi
+        internal val nextSequence = AtomicInteger()
     }
 
-    private val waiting = ConcurrentHashMap<Int, Pending>()
+    @PublishedApi
+    internal val waiting = ConcurrentHashMap<Int, Pending>()
 
-    fun await(
+    inline fun await(
         account: HostAccountSession, request: ToServiceMsg, timeoutMs: Long, send: (Int) -> Unit,
     ): FromServiceMsg? {
-        if (request.uin != account.uin.toString()) throw CancellationException("请求所属账号已切换")
+        if (request.uin != account.uin.toString()) throw CancellationException("账号已切换，请重试")
         val sequence = nextSequence.incrementAndGet()
         val pending = Pending(request.uin, request.serviceCmd, CompletableFuture())
         waiting[sequence] = pending

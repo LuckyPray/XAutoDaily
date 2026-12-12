@@ -26,61 +26,109 @@ class MobileQQServiceBridge private constructor(
 ) {
 
     companion object {
-        private val serviceClass by lazy {
-            load("com.tencent.mobileqq.service.MobileQQServiceBase")!!
+        @Volatile
+        private var cachedServiceClass: Class<*>? = null
+
+        @Volatile
+        private var cachedRequestMethod: Method? = null
+
+        @Volatile
+        private var cachedResponseMethod: Method? = null
+
+        private fun getServiceClass(): Class<*> = cachedServiceClass ?: synchronized(this) {
+            cachedServiceClass ?: load("com.tencent.mobileqq.service.MobileQQServiceBase")!!.also {
+                cachedServiceClass = it
+            }
         }
 
-        private val realHandleRequestMethod by lazy {
-            serviceClass.getMethods(false).singleOrNull {
-                val params = it.parameterTypes
-                it.isPublic
-                        && it.returnType == Void.TYPE
+        private fun getRealHandleRequestMethod(): Method = cachedRequestMethod ?: synchronized(this) {
+            cachedRequestMethod ?: run {
+                var matched: Method? = null
+                for (method in getServiceClass().getMethods(false)) {
+                    val params = method.parameterTypes
+                    if (method.isPublic
+                        && method.returnType == Void.TYPE
                         && params.size in 2..3
                         && params.first() == ToServiceMsg::class.java
                         && params.last() == Class::class.java
-            }?.also {
-                LogUtil.d("realHandleRequestMethod -> $it")
-            } ?: throw RuntimeException("初始化失败 -> realHandleRequestMethod")
+                    ) {
+                        if (matched != null) throw RuntimeException("初始化失败 -> realHandleRequestMethod")
+                        matched = method
+                    }
+                }
+                (matched ?: throw RuntimeException("初始化失败 -> realHandleRequestMethod")).also {
+                    LogUtil.d("realHandleRequestMethod -> $it")
+                    cachedRequestMethod = it
+                }
+            }
         }
 
-        private val handleResponseMethod by lazy {
-            serviceClass.getMethods(false).singleOrNull {
-                val params = it.parameterTypes
-                it.isPublic
-                        && it.returnType == Void.TYPE
+        private fun getHandleResponseMethod(): Method = cachedResponseMethod ?: synchronized(this) {
+            cachedResponseMethod ?: run {
+                var matched: Method? = null
+                for (method in getServiceClass().getMethods(false)) {
+                    val params = method.parameterTypes
+                    if (method.isPublic
+                        && method.returnType == Void.TYPE
                         && params.size == 4
                         && params[0] == Boolean::class.java
                         && params[1] == ToServiceMsg::class.java
                         && params[2] == FromServiceMsg::class.java
-            }?.also {
-                LogUtil.d("handleResponseMethod -> $it")
-            } ?: throw RuntimeException("初始化失败 -> handleResponseMethod")
+                    ) {
+                        if (matched != null) throw RuntimeException("初始化失败 -> handleResponseMethod")
+                        matched = method
+                    }
+                }
+                (matched ?: throw RuntimeException("初始化失败 -> handleResponseMethod")).also {
+                    LogUtil.d("handleResponseMethod -> $it")
+                    cachedResponseMethod = it
+                }
+            }
         }
 
         internal fun resolve(account: HostAccountSession = QApplicationUtil.requireAccount()): MobileQQServiceBridge {
             account.checkCurrent()
-            val appInterface = account.runtime as? AppInterface ?: throw CancellationException("宿主账号接口尚未就绪")
-            val serviceInstance = appInterface.getFields(false)
-                .filter { serviceClass.isAssignableFrom(it.type) }
-                .firstNotNullOfOrNull {
-                    LogUtil.d("mQQService -> $it")
-                    it.isAccessible = true
-                    it.get(appInterface)
-                } ?: appInterface.getMethods(false) // qq >= 9.2.70
-                .filter {
-                    it.isPublic
-                            && it.returnType == serviceClass
-                            && it.name == "getMobileQQService"
-                            && it.parameterTypes.isEmpty()
+            val appInterface = account.runtime as? AppInterface ?: throw CancellationException("账号尚未初始化完成，请稍后重试")
+            val serviceClass = getServiceClass()
+            var serviceInstance: Any? = null
+            for (field in appInterface.getFields(false)) {
+                if (serviceClass.isAssignableFrom(field.type)) {
+                    LogUtil.d("mQQService -> $field")
+                    field.isAccessible = true
+                    val value = field.get(appInterface)
+                    if (value != null) {
+                        serviceInstance = value
+                        break
+                    }
                 }
-                .firstNotNullOfOrNull {
-                    LogUtil.d("mQQService -> $it")
-                    it.isAccessible = true
-                    it.invoke(appInterface)
+            }
+            if (serviceInstance == null) {
+                for (method in appInterface.getMethods(false)) { // qq >= 9.2.70
+                    if (method.isPublic
+                        && method.returnType == serviceClass
+                        && method.name == "getMobileQQService"
+                        && method.parameterTypes.isEmpty()
+                    ) {
+                        LogUtil.d("mQQService -> $method")
+                        method.isAccessible = true
+                        val value = method.invoke(appInterface)
+                        if (value != null) {
+                            serviceInstance = value
+                            break
+                        }
+                    }
                 }
-            ?: throw FunctionInitException("当前账号的消息服务尚未就绪")
+            }
+            if (serviceInstance == null) {
+                throw FunctionInitException("当前账号的消息服务尚未就绪")
+            }
 
-            return MobileQQServiceBridge(account, serviceInstance, realHandleRequestMethod, handleResponseMethod)
+            return MobileQQServiceBridge(
+                account,
+                serviceInstance,
+                getRealHandleRequestMethod(),
+                getHandleResponseMethod(),
+            )
         }
     }
 

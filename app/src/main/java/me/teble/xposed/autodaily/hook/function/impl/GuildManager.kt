@@ -11,6 +11,7 @@ import me.teble.xposed.autodaily.hook.function.base.FunctionInitException
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.task.model.GuildInfo
+import me.teble.xposed.autodaily.utils.TaskRunControl
 import me.teble.xposed.autodaily.utils.invoke
 import mqq.app.api.IRuntimeService
 import java.lang.reflect.Proxy
@@ -29,8 +30,9 @@ open class GuildManager : BaseFunction(
 
     @Suppress("UNCHECKED_CAST")
     open fun getGuildInfoList(): List<GuildInfo>? {
+        val account = QApplicationUtil.requireAccount()
         val completion = CompletableFuture<List<GProGuild>>()
-        val session = QApplicationUtil.appRuntime.getRuntimeService(sessionClass, "")
+        val session = account.runtime.getRuntimeService(sessionClass, "")
         val service = session?.invoke("getGuildService") ?: throw FunctionInitException("当前账号的频道服务尚未就绪")
         val callbackClass = IGProGetGuildsInContactCallback::class.java
         val callback = Proxy.newProxyInstance(hostClassLoader, arrayOf(callbackClass)) { _, method, args ->
@@ -41,12 +43,21 @@ open class GuildManager : BaseFunction(
             null
         }
         val getGuildsMethod = service.method("getGuildsInContact", argTypes = argTypes(callbackClass))
-        getGuildsMethod.invoke(service, callback)
+        val listener = account.onInvalidated { completion.cancel(false) }
         val guilds = try {
-            completion.get(10, TimeUnit.SECONDS)
-        } catch (_: TimeoutException) {
-            throw TaskTimeoutException("读取频道列表超时")
+            TaskRunControl.withCancelHandler({ completion.cancel(false) }) {
+                account.checkCurrent()
+                getGuildsMethod.invoke(service, callback)
+                try {
+                    completion.get(10, TimeUnit.SECONDS)
+                } catch (_: TimeoutException) {
+                    throw TaskTimeoutException("读取频道列表超时")
+                }
+            }
+        } finally {
+            listener.dispose()
         }
+        account.checkCurrent()
         return guilds.map {
             GuildInfo(
                 (it.guildId).toString(),

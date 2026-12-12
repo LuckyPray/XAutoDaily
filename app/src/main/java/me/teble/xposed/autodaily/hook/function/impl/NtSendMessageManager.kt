@@ -12,6 +12,7 @@ import me.teble.xposed.autodaily.hook.utils.NtUidUtil
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.task.exception.TaskTimeoutException
 import me.teble.xposed.autodaily.utils.LogUtil
+import me.teble.xposed.autodaily.utils.TaskRunControl
 import me.teble.xposed.autodaily.utils.getMethods
 import me.teble.xposed.autodaily.utils.invoke
 import me.teble.xposed.autodaily.utils.new
@@ -58,27 +59,33 @@ open class NtSendMessageManager : BaseSendMessage(
         LogUtil.d("msgId: $msgUniqueId, contact: $contact, msgElements: $msgElements")
 
         val completion = CompletableFuture<Int>()
-        account.checkCurrent()
-        msgService.invoke(
-            "sendMsg",
-            msgUniqueId,
-            contact,
-            msgElements,
-            HashMap<Int, MsgAttributeInfo>(),
-            object : IOperateCallback {
-                override fun onResult(result: Int, msg: String) {
-                    completion.complete(result)
+        val listener = account.onInvalidated { completion.cancel(false) }
+        val result = try {
+            TaskRunControl.withCancelHandler({ completion.cancel(false) }) {
+                account.checkCurrent()
+                msgService.invoke(
+                    "sendMsg",
+                    msgUniqueId,
+                    contact,
+                    msgElements,
+                    HashMap<Int, MsgAttributeInfo>(),
+                    object : IOperateCallback {
+                        override fun onResult(result: Int, msg: String) {
+                            completion.complete(result)
+                        }
+                    }
+                )
+                try {
+                    completion.get(10, TimeUnit.SECONDS)
+                } catch (_: TimeoutException) {
+                    throw TaskTimeoutException("发送消息超时")
                 }
             }
-        )
-
-        val result = try {
-            completion.get(10, TimeUnit.SECONDS)
-        } catch (_: TimeoutException) {
-            throw TaskTimeoutException("等待宿主发送消息超时")
+        } finally {
+            listener.dispose()
         }
         account.checkCurrent()
-        check(result == 0) { "宿主发送消息失败，返回码 $result" }
+        check(result == 0) { "发送消息失败（错误码 $result）" }
     }
 
     private fun getMsgUniqueId(service: Any, chatType: Int): Long {
