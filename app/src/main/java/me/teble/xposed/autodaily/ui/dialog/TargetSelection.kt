@@ -23,13 +23,10 @@ internal fun includeSavedSelectionTargets(
     }
 }
 
-/** 名单和首次展示的顺序一起准备好，打开面板时直接使用。 */
+/** 名单和首次展示的顺序一起准备好，打开面板时将已选项置顶，勾选过程中保持顺序稳定。 */
 internal class LoadedSelectionTargets(val targets: List<SelectionTarget>, val initialSelection: List<String>) {
     val initialIds = initialSelection.toSet()
-    private val initialOrder = selectedTargetsFirst(targets, initialIds)
-
-    fun ordered(selectedIds: Set<String>): List<SelectionTarget> =
-        if (selectedIds == initialIds) initialOrder else selectedTargetsFirst(targets, selectedIds)
+    val ordered: List<SelectionTarget> = selectedTargetsFirst(targets, initialIds)
 }
 
 internal fun filterSelectionTargets(

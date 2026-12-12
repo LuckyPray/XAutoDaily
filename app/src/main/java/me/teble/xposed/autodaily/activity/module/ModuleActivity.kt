@@ -11,7 +11,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
@@ -28,6 +27,7 @@ import me.teble.xposed.autodaily.hook.proxy.activity.BaseActivity
 import me.teble.xposed.autodaily.hook.proxy.activity.injectRes
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.ui.LocalHostAccount
+import me.teble.xposed.autodaily.ui.LocalHostAccountReady
 import me.teble.xposed.autodaily.ui.XAutoDailyApp
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme
 import me.teble.xposed.autodaily.utils.LogUtil
@@ -49,6 +49,7 @@ class ModuleActivity : BaseActivity() {
         // 状态栏和导航栏沉浸
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        refreshAccount()
 
         setContent {
 
@@ -61,10 +62,12 @@ class ModuleActivity : BaseActivity() {
                 colorTheme = viewModel.currentTheme
             ) {
                 val account by QApplicationUtil.sessions.collectAsState()
-                key(account?.uin) {
-                    CompositionLocalProvider(LocalHostAccount provides account) {
-                        XAutoDailyApp(viewModel)
-                    }
+                val accountReady by QApplicationUtil.sessionsInitialized.collectAsState()
+                CompositionLocalProvider(
+                    LocalHostAccount provides account,
+                    LocalHostAccountReady provides accountReady,
+                ) {
+                    XAutoDailyApp(viewModel)
                 }
             }
 

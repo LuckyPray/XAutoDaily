@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -41,7 +42,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import me.teble.xposed.autodaily.ui.graphics.SmootherShape
 import me.teble.xposed.autodaily.ui.theme.DefaultAlpha
@@ -59,12 +60,24 @@ fun DatePicker(
     modifier: Modifier = Modifier,
     hour: Int = 0,
     minute: Int = 0,
+    enabled: Boolean = true,
+    onScrollingChanged: (Boolean) -> Unit = { },
     onScrollFinish: (time: Duration) -> Unit = { },
 ) {
 
     val currentOnScrollFinish by rememberUpdatedState(onScrollFinish)
+    val currentOnScrollingChanged by rememberUpdatedState(onScrollingChanged)
     var selectedTime by remember(hour, minute) {
         mutableStateOf(hour.coerceIn(0, 23) to minute.coerceIn(0, 59))
+    }
+    var hourScrolling by remember { mutableStateOf(false) }
+    var minuteScrolling by remember { mutableStateOf(false) }
+
+    LaunchedEffect(hourScrolling, minuteScrolling) {
+        currentOnScrollingChanged(hourScrolling || minuteScrolling)
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnScrollingChanged(false) }
     }
 
     Row(
@@ -76,6 +89,8 @@ fun DatePicker(
             TextPicker(
                 count = 24,
                 startIndex = selectedTime.first,
+                enabled = enabled,
+                onScrollingChanged = { hourScrolling = it },
                 onScrollFinish = {
                     selectedTime = it to selectedTime.second
                     currentOnScrollFinish(selectedTime.first.hours + selectedTime.second.minutes)
@@ -108,6 +123,8 @@ fun DatePicker(
             TextPicker(
                 count = 60,
                 startIndex = selectedTime.second,
+                enabled = enabled,
+                onScrollingChanged = { minuteScrolling = it },
                 onScrollFinish = {
                     selectedTime = selectedTime.first to it
                     currentOnScrollFinish(selectedTime.first.hours + selectedTime.second.minutes)
@@ -140,6 +157,8 @@ internal fun TextPicker(
     count: Int,
     itemHeight: Dp = 77.dp,
     visibleItemCount: Int = 3,
+    enabled: Boolean = true,
+    onScrollingChanged: (Boolean) -> Unit = { },
     onScrollFinish: (snappedIndex: Int) -> Unit
 ) {
     require(count > 0)
@@ -156,6 +175,11 @@ internal fun TextPicker(
         }
     }
     val currentOnScrollFinish by rememberUpdatedState(onScrollFinish)
+    val currentOnScrollingChanged by rememberUpdatedState(onScrollingChanged)
+
+    DisposableEffect(Unit) {
+        onDispose { currentOnScrollingChanged(false) }
+    }
 
     LaunchedEffect(state, count, targetIndex) {
         val layout = snapshotFlow { state.layoutInfo }.first { it.visibleItemsInfo.isNotEmpty() }
@@ -163,9 +187,19 @@ internal fun TextPicker(
         if (layout.visibleItemsInfo.none { it.index % count == targetIndex && it.offset == snapOffset }) {
             state.scrollToItem(centerIndex + targetIndex, scrollOffset = -snapOffset)
         }
-        snapshotFlow { if (state.isScrollInProgress) null else centeredIndex?.rem(count) }
-            .filterNotNull()
-            .collect { if (it != targetIndex) currentOnScrollFinish(it) }
+        snapshotFlow { state.isScrollInProgress to centeredIndex?.rem(count) }
+            .distinctUntilChanged()
+            .collect { (scrolling, snapped) ->
+                if (scrolling) {
+                    currentOnScrollingChanged(true)
+                } else {
+                    // 先同步选中值，再解除滚动中状态，保证保存时草稿与滚轮显示严格一致。
+                    if (snapped != null && snapped != targetIndex) {
+                        currentOnScrollFinish(snapped)
+                    }
+                    currentOnScrollingChanged(false)
+                }
+            }
     }
 
     LazyColumn(
@@ -173,6 +207,7 @@ internal fun TextPicker(
             .height(itemHeight * visibleItemCount)
             .width(64.dp),
         state = state,
+        userScrollEnabled = enabled,
         horizontalAlignment = Alignment.CenterHorizontally,
         flingBehavior = flingBehavior,
         contentPadding = PaddingValues(vertical = itemHeight * (visibleItemCount / 2)),

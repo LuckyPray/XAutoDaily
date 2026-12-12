@@ -92,10 +92,11 @@ sealed class DialogItem(route: String) : NavigationItem(route) {
         val type: String,
         val name: String,
         val value: String,
-        val limit: Int
+        val limit: Int,
+        val accountUin: Long,
     ) : DialogItem(
         "${Dialog.CheckTargets.name}/?type=${Uri.encode(type)}&name=${Uri.encode(name)}" +
-            "&value=${Uri.encode(value)}&limit=$limit"
+            "&value=${Uri.encode(value)}&limit=$limit&accountUin=$accountUin"
     )
 
     data class Update(
@@ -245,8 +246,8 @@ fun NavGraphBuilder.addSceneGraph(
         val taskId = backStackEntry.arguments!!.getString("taskId")!!
 
         EditEnvScene(
-            onNavigateToSelection = { type, name, value, limit ->
-                navController.navigateItem(DialogItem.CheckTargets(type, name, value, limit))
+            onNavigateToSelection = { type, name, value, limit, accountUin ->
+                navController.navigateItem(DialogItem.CheckTargets(type, name, value, limit, accountUin))
             },
             backClick = navController::popBackStack,
             savedStateHandle = backStackEntry.savedStateHandle,
@@ -289,12 +290,13 @@ fun NavGraphBuilder.addBottomSheetGraph(
     }
 
     bottomSheet(
-        route = "${Dialog.CheckTargets.name}/?type={type}&name={name}&value={value}&limit={limit}",
+        route = "${Dialog.CheckTargets.name}/?type={type}&name={name}&value={value}&limit={limit}&accountUin={accountUin}",
         arguments = listOf(
             navArgument("type") { type = NavType.StringType },
             navArgument("name") { type = NavType.StringType },
             navArgument("value") { type = NavType.StringType; defaultValue = "" },
-            navArgument("limit") { type = NavType.IntType; defaultValue = 0 }
+            navArgument("limit") { type = NavType.IntType; defaultValue = 0 },
+            navArgument("accountUin") { type = NavType.LongType; defaultValue = 0L },
         )
     ) { backStackEntry ->
         val arguments = backStackEntry.arguments!!
@@ -304,9 +306,10 @@ fun NavGraphBuilder.addBottomSheetGraph(
             type = type,
             initialValue = arguments.getString("value", ""),
             limit = arguments.getInt("limit"),
-            onConfirm = { string ->
+            expectedUin = arguments.getLong("accountUin"),
+            onConfirm = { string, accountUin ->
                 navController.previousBackStackEntry?.savedStateHandle?.let {
-                    it[TASK_ENV_SELECTION_RESULT] = arrayListOf(name, type, string)
+                    it[TASK_ENV_SELECTION_RESULT] = arrayListOf(name, type, string, accountUin)
                 }
                 navController.popBackStack()
 

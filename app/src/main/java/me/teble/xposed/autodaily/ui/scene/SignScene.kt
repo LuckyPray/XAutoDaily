@@ -10,27 +10,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import me.teble.xposed.autodaily.task.model.Task
 import me.teble.xposed.autodaily.task.model.TaskGroup
-import me.teble.xposed.autodaily.task.util.ConfigUtil
 import me.teble.xposed.autodaily.ui.composable.SmallTitle
 import me.teble.xposed.autodaily.ui.composable.SwitchInfoDivideItem
 import me.teble.xposed.autodaily.ui.composable.SwitchInfoItem
 import me.teble.xposed.autodaily.ui.composable.SwitchTextItem
 import me.teble.xposed.autodaily.ui.composable.XaScaffold
-import me.teble.xposed.autodaily.ui.enable
 import me.teble.xposed.autodaily.ui.LocalHostAccount
 import me.teble.xposed.autodaily.ui.runForDisplayedAccount
 import me.teble.xposed.autodaily.ui.graphics.SmootherShape
@@ -49,8 +46,8 @@ fun SignScene(
 ) {
     val account = LocalHostAccount.current
     val colors = colors
-    val signTaskGroupsState = remember {
-        mutableStateListOf(*ConfigUtil.loadSaveConf().taskGroups.toTypedArray())
+    LaunchedEffect(account) {
+        signViewModel.refreshForAccount(account)
     }
     XaScaffold(
         text = "签到配置",
@@ -59,6 +56,7 @@ fun SignScene(
         containerColor = colors.colorBgLayout
     ) {
 
+        val ready = { signViewModel.isReadyFor(account) }
         SwitchTextItem(
             modifier = Modifier
                 .fillMaxWidth()
@@ -67,14 +65,20 @@ fun SignScene(
                     drawRect(colors.colorBgContainer)
                 },
             text = "总开关",
-            onClick = { enabled -> account.runForDisplayedAccount { signViewModel.updateGlobalEnable(enabled) } },
-            clickEnabled = { true },
+            onClick = { enabled ->
+                if (ready()) account.runForDisplayedAccount { signViewModel.updateGlobalEnable(enabled) }
+            },
+            clickEnabled = ready,
             enable = signViewModel::globalEnable
         )
         GroupColumn(
             onNavigateToEditEnvs = onNavigateToEditEnvs,
-            taskGroupList = signTaskGroupsState,
-            enable = signViewModel::globalEnable
+            taskGroupList = signViewModel.taskGroups,
+            enable = { ready() && signViewModel.globalEnable },
+            isTaskEnabled = signViewModel::isTaskEnabled,
+            onTaskEnabledChange = { task, enabled ->
+                if (ready()) account.runForDisplayedAccount { signViewModel.updateTaskEnabled(task, enabled) }
+            },
         )
     }
 
@@ -84,7 +88,9 @@ fun SignScene(
 private fun ColumnScope.GroupColumn(
     onNavigateToEditEnvs: (taskGroup: String, taskId: String) -> Unit,
     taskGroupList: List<TaskGroup>,
-    enable: () -> Boolean
+    enable: () -> Boolean,
+    isTaskEnabled: (String) -> Boolean,
+    onTaskEnabledChange: (Task, Boolean) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -97,7 +103,7 @@ private fun ColumnScope.GroupColumn(
     ) {
         taskGroupList.forEach { taskGroup ->
             key(taskGroup.id) {
-                SignItem(onNavigateToEditEnvs, taskGroup, enable)
+                SignItem(onNavigateToEditEnvs, taskGroup, enable, isTaskEnabled, onTaskEnabledChange)
             }
 
         }
@@ -109,7 +115,9 @@ private fun ColumnScope.GroupColumn(
 private fun SignItem(
     onNavigateToEditEnvs: (taskGroup: String, taskId: String) -> Unit,
     taskGroup: TaskGroup,
-    enable: () -> Boolean
+    enable: () -> Boolean,
+    isTaskEnabled: (String) -> Boolean,
+    onTaskEnabledChange: (Task, Boolean) -> Unit,
 ) {
     val groupTitle by remember { derivedStateOf { taskGroup.id } }
 
@@ -142,15 +150,10 @@ private fun SignItem(
                     alpha = itemAlpha
                 }
         ) {
-            val account = LocalHostAccount.current
             tasks.forEach { task ->
-
-                var checked by remember { mutableStateOf(task.enable) }
+                val checked = { isTaskEnabled(task.id) }
                 val setEnabled: (Boolean) -> Unit = { enabled ->
-                    account.runForDisplayedAccount {
-                        task.enable = enabled
-                        checked = enabled
-                    }
+                    onTaskEnabledChange(task, enabled)
                 }
                 val clickFlag by remember {
                     derivedStateOf { task.envs?.any { it.isEditable } == true }
@@ -164,7 +167,7 @@ private fun SignItem(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(SmootherShape(12.dp)),
-                            enable = { checked },
+                            enable = checked,
                             text = title,
                             infoText = desc,
                             clickEnabled = enable,
@@ -178,7 +181,7 @@ private fun SignItem(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(SmootherShape(12.dp)),
-                            enable = { checked },
+                            enable = checked,
                             clickEnabled = enable,
                             text = title,
                             infoText = desc,
@@ -193,7 +196,7 @@ private fun SignItem(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(SmootherShape(12.dp)),
-                            enable = { checked },
+                            enable = checked,
                             text = title,
                             infoText = "点击编辑参数",
                             clickEnabled = enable,
@@ -207,7 +210,7 @@ private fun SignItem(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(SmootherShape(12.dp)),
-                            enable = { checked },
+                            enable = checked,
                             text = title,
                             clickEnabled = enable,
                             onClick = setEnabled

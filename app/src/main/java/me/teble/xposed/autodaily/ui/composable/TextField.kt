@@ -44,6 +44,7 @@ fun HintEditText(
     modifier: Modifier,
     textStyle: TextStyle,
     singleLine: Boolean = true,
+    enabled: Boolean = true,
     hintText: String,
     hintTextStyle: TextStyle,
     onValueChange: (String) -> Unit
@@ -52,6 +53,7 @@ fun HintEditText(
         modifier = modifier,
         value = value(),
         onValueChange = onValueChange,
+        enabled = enabled,
         textStyle = textStyle,
         singleLine = singleLine,
         cursorBrush = SolidColor(colors.themeColor),
@@ -82,6 +84,7 @@ fun HintEditText(
 fun IconEditText(
     value: () -> String,
     modifier: Modifier,
+    enabled: Boolean = true,
     hintText: String,
     iconClick: () -> Unit,
     onValueChange: (String) -> Unit
@@ -96,6 +99,7 @@ fun IconEditText(
                 .weight(1f),
             value = value,
             onValueChange = onValueChange,
+            enabled = enabled,
             textStyle = TextStyle(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
@@ -133,7 +137,7 @@ fun IconEditText(
                 modifier = Modifier
                     .padding(8.dp)
                     .clip(CircleShape)
-                    .clickable(role = Role.Button) {
+                    .clickable(enabled = enabled, role = Role.Button) {
                         iconClick()
                     }
                     .padding(8.dp)

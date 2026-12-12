@@ -43,6 +43,7 @@ import kotlinx.coroutines.runInterruptible
 import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.ui.LocalHostAccount
+import me.teble.xposed.autodaily.ui.LocalHostAccountReady
 import me.teble.xposed.autodaily.ui.composable.DialogButton
 import me.teble.xposed.autodaily.ui.composable.DialogTopBar
 import me.teble.xposed.autodaily.ui.composable.HintEditText
@@ -61,7 +62,8 @@ fun CheckTargetsOverlayUI(
     type: String,
     initialValue: String,
     limit: Int,
-    onConfirm: (String) -> Unit,
+    expectedUin: Long,
+    onConfirm: (value: String, accountUin: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val label = when (type) {
@@ -69,27 +71,36 @@ fun CheckTargetsOverlayUI(
         "group" -> "群组"
         "guild" -> "频道"
         "intimateSpace" -> "亲密空间"
-        "lolArea" -> "LOL区服列表"
+        "lolArea" -> "LOL区服"
         else -> "对象"
     }
     val account = LocalHostAccount.current
-    var loadAttempt by remember(type, account) { mutableIntStateOf(0) }
-    var loaded by remember(type, initialValue, account, loadAttempt) { mutableStateOf<LoadedSelectionTargets?>(null) }
-    var loadError by remember(type, initialValue, account, loadAttempt) { mutableStateOf<String?>(null) }
-    var draft by rememberSaveable(type, initialValue, account) {
+    val accountReady = LocalHostAccountReady.current
+    // 导航参数携带发起选择时的账号 UIN；冷启动先等待账号首次刷新完成，确认切号或退出登录后自动关闭。
+    val matchedAccount = account?.takeIf { expectedUin > 0L && it.uin == expectedUin }
+    LaunchedEffect(accountReady, account, expectedUin) {
+        if (expectedUin <= 0L) {
+            onDismiss()
+        } else if (accountReady && matchedAccount == null) {
+            onDismiss()
+        }
+    }
+    var loadAttempt by remember(type, matchedAccount) { mutableIntStateOf(0) }
+    var loaded by remember(type, initialValue, matchedAccount, loadAttempt) { mutableStateOf<LoadedSelectionTargets?>(null) }
+    var loadError by remember(type, initialValue, matchedAccount, loadAttempt) { mutableStateOf<String?>(null) }
+    var draft by rememberSaveable(type, initialValue, expectedUin) {
         mutableStateOf<ArrayList<String>?>(null)
     }
-    var searchText by rememberSaveable(type, initialValue, account) { mutableStateOf("") }
+    var searchText by rememberSaveable(type, initialValue, expectedUin) { mutableStateOf("") }
 
-    LaunchedEffect(type, initialValue, account, loadAttempt) {
-        if (account == null) {
-            loadError = "请先登录宿主账号"
+    LaunchedEffect(type, initialValue, matchedAccount, loadAttempt) {
+        if (matchedAccount == null) {
             return@LaunchedEffect
         }
         val restored = draft
         try {
             loaded = runInterruptible(Dispatchers.IO) {
-                QApplicationUtil.withAccount(account) {
+                QApplicationUtil.withAccount(matchedAccount) {
                     val saved = parseSelectedIds(initialValue)
                     val targets = includeSavedSelectionTargets(
                         loadSelectionTargets(type), if (restored == null) saved else saved + restored
@@ -129,16 +140,13 @@ fun CheckTargetsOverlayUI(
         val selectedIds = remember(list, selected) {
             if (selected === list.initialSelection) list.initialIds else selected.toSet()
         }
-        val ordered = remember(list, selectedIds) { list.ordered(selectedIds) }
-        val visible = remember(ordered, searchText) { filterSelectionTargets(ordered, searchText) }
+        val visible = remember(list, searchText) { filterSelectionTargets(list.ordered, searchText) }
         val listState = rememberLazyListState()
         var selectionError by remember(list) { mutableStateOf<String?>(null) }
         fun updateSelection(updated: List<String>) {
             if (limit > 0 && updated.size > limit && updated.size >= selection().size) {
                 selectionError = "最多选择 $limit 项"
             } else {
-                // 勾选会移动列表项，保留当前滚动位置，方便继续选择。
-                listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
                 draft = ArrayList(updated)
                 selectionError = null
             }
@@ -196,8 +204,13 @@ fun CheckTargetsOverlayUI(
                 text = "确定",
                 modifier = Modifier.defaultNavigationBarPadding().padding(top = 24.dp)
                     .align(Alignment.CenterHorizontally).fillMaxWidth(),
-                clickEnabled = { limit <= 0 || selection().size <= limit },
-                onClick = { account.runForDisplayedAccount { onConfirm(selection().joinToString(",")) } }
+                clickEnabled = { matchedAccount != null && (limit <= 0 || selection().size <= limit) },
+                onClick = {
+                    val current = matchedAccount ?: return@DialogButton
+                    current.runForDisplayedAccount {
+                        onConfirm(selection().joinToString(","), current.uin.toString())
+                    }
+                }
             )
         }
     }
