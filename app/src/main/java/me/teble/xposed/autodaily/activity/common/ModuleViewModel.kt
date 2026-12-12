@@ -53,15 +53,6 @@ class ModuleViewModel : ViewModel() {
 
     val snackbarHostState = SnackbarHostState()
 
-    fun rebindUserService() {
-        viewModelScope.launch(IO) {
-            runCatching {
-                DaemonConnectionManager.stop()
-                DaemonConnectionManager.start()
-            }.onFailure { showSnackbar("重启守护进程失败: ${it.message}") }
-        }
-    }
-
     /**
      * 打开对应应用的设置
      * @param context 上下文

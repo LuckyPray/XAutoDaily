@@ -6,7 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Binder
 import android.os.Build
-import android.os.Bundle
+import android.os.IBinder
 import android.os.Process
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,35 +19,30 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import me.teble.xposed.autodaily.IHostCallback
-import me.teble.xposed.autodaily.IHostBootstrap
+import kotlinx.coroutines.withTimeoutOrNull
 import me.teble.xposed.autodaily.IHostSession
-import me.teble.xposed.autodaily.BuildConfig
 import me.teble.xposed.autodaily.hook.base.hostApp
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.utils.LogUtil
 import me.teble.xposed.autodaily.utils.TaskSchedulePublisher
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 运行于已注入模块的宿主主进程，负责连接守护，不依赖模块应用进程中的全局对象。
+ * 运行于已注入模块的宿主主进程，接收守护交接的 IHostSession 并协调防冻结与唤醒计划同步。
  */
 object HostDaemonClient {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mutex = Mutex()
+    private val sessionMutex = Mutex()
     private val protectionMutex = Mutex()
-    private val generations = AtomicInteger()
+    private val clientToken = Binder()
+
     @Volatile
     private var session: IHostSession? = null
-    private var sessionInfo: Bundle? = null
-    private var incompatibleSession: Pair<String, Int>? = null
+
     @Volatile
     private var started = false
+
     @Volatile
     private var runtimeReady = false
-    @Volatile
-    private var generation = 0
-    private var connectionJob: Job? = null
 
     val isConnected: Boolean
         get() = currentSession() != null
@@ -57,224 +52,153 @@ object HostDaemonClient {
     fun start() {
         if (started) return
         started = true
-        hostApp.registerActivityLifecycleCallbacks(DaemonVersionNotice)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 acceptOffer(intent)
             }
         }
-        // 通过 DUMP 权限限制会话交接广播的发送方，阻止未获特权授权的普通应用冒充守护。
         val filter = IntentFilter(WakeProtocol.ACTION_SESSION)
+        // 仅接受拥有 DUMP 权限的特权守护发送的交接广播。
         runCatching {
-            if (Build.VERSION.SDK_INT >= 33) hostApp.registerReceiver(receiver, filter, "android.permission.DUMP", null, Context.RECEIVER_EXPORTED)
-            else hostApp.registerReceiver(receiver, filter, "android.permission.DUMP", null)
-        }.onFailure { LogUtil.w("注册任务守护接收器失败，普通签到仍可使用: ${it.message}") }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                hostApp.registerReceiver(receiver, filter, "android.permission.DUMP", null, Context.RECEIVER_EXPORTED)
+            } else {
+                hostApp.registerReceiver(receiver, filter, "android.permission.DUMP", null)
+            }
+        }.onFailure {
+            LogUtil.w("注册任务守护接收器失败，普通签到不受影响: ${it.message}")
+        }
         TaskSchedulePublisher.install()
-        reconnect()
     }
 
-    /**
-     * 响应守护实际发出的交接请求，不以旧 Binder 仍存活为由忽略重连。
-     * 新连接验证成功后才替换本地会话，迟到的旧回调不能清除新连接。
-     */
-    private fun acceptOffer(intent: Intent): Job = scope.launch {
-        try {
-            check(intent.getIntExtra("pid", -1) == Process.myPid()) { "交接目标 PID 不匹配" }
-            mutex.withLock {
-                val protocol = intent.getIntExtra("version", -1)
-                if (protocol != WakeProtocol.VERSION) {
-                    if (!isConnected) DaemonVersionNotice.protocolMismatch(protocol)
-                    return@launch
-                }
-                val instance = checkNotNull(intent.getStringExtra("daemonInstance"))
-                incompatibleSession?.let { (rejectedInstance, actualProtocol) ->
-                    if (instance == rejectedInstance) {
-                        if (!isConnected) DaemonVersionNotice.protocolMismatch(actualProtocol)
-                        return@launch
-                    }
-                }
-                val offer = checkNotNull(IHostBootstrap.Stub.asInterface(intent.extras?.getBinder("bootstrap")))
-                LogUtil.i("收到守护交接 pid=${Process.myPid()} instance=$instance offer=${intent.getStringExtra("offerId")}")
-                val previous = session
-                val epoch = generations.incrementAndGet()
-                val hostInfo = Bundle().apply {
-                    putInt("hostVersionCode", BuildConfig.VERSION_CODE)
-                    putString("hostVersionName", BuildConfig.VERSION_NAME)
-                }
-                val candidate = offer.connect(WakeProtocol.VERSION, callback(epoch), hostInfo)
-                try {
-                    if (!adopt(candidate, epoch, instance)) {
-                        if (candidate.asBinder() != previous?.asBinder()) disconnect(candidate, "守护协议不匹配")
-                        return@launch
-                    }
-                } catch (e: Exception) {
-                    if (candidate.asBinder() != previous?.asBinder()) disconnect(candidate, "宿主未接受会话: ${e.message}")
-                    throw e
-                }
-                if (previous != null && previous.asBinder() != candidate.asBinder()) {
-                    disconnect(previous, "宿主已切换到新的守护会话")
-                }
-            }
-            TaskSchedulePublisher.changed()
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            LogUtil.w("守护 Binder 交接失败: ${e.message}")
-        }
-    }
     fun markReady() {
         runtimeReady = true
-        if (started) reconnect()
-    }
-    @Synchronized
-    fun reconnect() {
-        if (!started || !isConnected || connectionJob?.isActive == true) return
-        connectionJob = scope.launch {
-            repeat(3) { attempt ->
-                try {
-                    connect() ?: return@launch
-                    TaskSchedulePublisher.changed()
-                    return@launch
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    LogUtil.w("宿主连接任务守护失败: ${e.message}")
-                    delay((attempt + 1) * 3_000L)
-                }
-            }
-        }
-    }
-    /**
-     * 使用守护主动交接的会话；尚未连接时按普通模式执行，不依赖模块 Provider。
-     *
-     * @return 当前可用的守护会话，未连接时返回 null
-     */
-    private suspend fun connect(): IHostSession? = mutex.withLock {
-        val connected = currentSession() ?: return@withLock null
-        try {
-            connected.sessionInfo
-            if (runtimeReady && QApplicationUtil.currentUin > 10000) connected.ready()
-            connected
-        } catch (e: Exception) {
-            if (session === connected) session = null
-            disconnect(connected, "宿主检测到会话已失效")
-            throw e
-        }
-    }
-
-    private fun callback(epoch: Int) = object : IHostCallback.Stub() {
-        private fun trusted() = Binder.getCallingUid() in setOf(0, 2000) && epoch == generation
-        override fun onWakeReady(wakeId: String, scheduledAt: Long) {
-            if (trusted()) LogUtil.i("宿主提前唤醒就绪，等待原有 Cron 检查 at=$scheduledAt wake=$wakeId")
-        }
-        override fun cancelRun(runId: String, reason: String) {
-            if (trusted()) LogUtil.w("任务保护已失效，签到继续按普通模式执行 run=$runId: $reason")
-        }
-        override fun onSessionClosed(reason: String) {
-            val allowed = Binder.getCallingUid() in setOf(0, 2000)
-            if (allowed) scope.launch {
-                mutex.withLock {
-                    if (epoch == generation) {
-                        session = null
-                        LogUtil.w("任务守护已断开，普通签到不受影响: $reason")
-                    }
-                }
-                reconnect()
-            }
-        }
-    }
-    private fun adopt(connected: IHostSession, epoch: Int, instance: String): Boolean {
-        val info = connected.sessionInfo
-        check(info.getString("daemonInstance") == instance) { "交接来源与实际守护实例不一致" }
-        check(info.getInt("hostPid") == Process.myPid() && info.getInt("hostUid") == Process.myUid()) { "会话宿主身份不匹配" }
-        val protocol = info.getInt("daemonProtocol")
-        if (protocol != WakeProtocol.VERSION) {
-            incompatibleSession = instance to protocol
-            if (!isConnected) DaemonVersionNotice.protocolMismatch(protocol)
-            return false
-        }
-        val previousInfo = sessionInfo
-        check(currentSession() == null || previousInfo?.getString("daemonInstance") == instance ||
-            (previousInfo?.getLong("daemonStartedElapsed") ?: 0) <= info.getLong("daemonStartedElapsed")) {
-            "当前已连接更新的守护实例，忽略迟到的旧交接"
-        }
-        if (runtimeReady && QApplicationUtil.currentUin > 10000) connected.ready()
-        val confirmed = connected.sessionInfo
-        connected.asBinder().linkToDeath({
-            scope.launch {
-                mutex.withLock {
-                    if (epoch == generation && session?.asBinder() == connected.asBinder()) {
-                        session = null
-                        LogUtil.w("守护进程连接中断，普通签到不受影响")
-                    }
-                }
-                reconnect()
-            }
-        }, 0)
-        generation = epoch
-        session = connected
-        sessionInfo = confirmed
-        incompatibleSession = null
-        DaemonVersionNotice.connected()
-        TaskSchedulePublisher.connectionChanged()
-        LogUtil.i("任务守护连接成功 pid=${Process.myPid()} ready=${confirmed.getBoolean("hostReady")} " +
-            "daemonPid=${confirmed.getInt("daemonPid")} instance=$instance session=${confirmed.getString("sessionId")}")
-        return true
-    }
-
-    private fun disconnect(connected: IHostSession, reason: String) {
+        if (!started || !isConnected) return
         scope.launch {
-            runCatching { connected.disconnect(reason) }
-                .onFailure { LogUtil.w("关闭旧守护会话失败，将由守护超时清理: ${it.message}") }
+            val active = sessionMutex.withLock {
+                val current = currentSession() ?: return@withLock null
+                runCatching {
+                    if (QApplicationUtil.currentUin > 10000) current.ready()
+                    current
+                }.onFailure {
+                    if (session === current) session = null
+                    LogUtil.w("通知守护宿主就绪失败: ${it.message}")
+                }.getOrNull()
+            }
+            if (active != null) TaskSchedulePublisher.changed()
         }
     }
+
+    private fun acceptOffer(intent: Intent) {
+        if (intent.getIntExtra("pid", -1) != Process.myPid()) return
+        val protocol = intent.getIntExtra("version", -1)
+        if (protocol != WakeProtocol.VERSION) {
+            LogUtil.w("守护协议不兼容 (host=${WakeProtocol.VERSION}, daemon=$protocol)，请重启宿主或重启任务守护")
+            return
+        }
+        val binder = intent.extras?.getBinder("session") ?: return
+        val candidate = IHostSession.Stub.asInterface(binder) ?: return
+
+        scope.launch {
+            var adopted = false
+            var previous: IHostSession? = null
+            try {
+                sessionMutex.withLock {
+                    if (!candidate.attach(clientToken, WakeProtocol.VERSION)) {
+                        LogUtil.w("守护拒绝了本次会话接入")
+                        return@withLock
+                    }
+                    val death = IBinder.DeathRecipient {
+                        scope.launch {
+                            sessionMutex.withLock {
+                                if (session?.asBinder() == candidate.asBinder()) {
+                                    session = null
+                                    LogUtil.w("任务守护连接已断开，普通签到不受影响")
+                                }
+                            }
+                        }
+                    }
+                    candidate.asBinder().linkToDeath(death, 0)
+                    previous = session
+                    session = candidate
+                    adopted = true
+                    if (runtimeReady && QApplicationUtil.currentUin > 10000) {
+                        runCatching { candidate.ready() }
+                    }
+                    TaskSchedulePublisher.connectionChanged()
+                    LogUtil.i("任务守护已连接 pid=${Process.myPid()}")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LogUtil.w("接入任务守护会话失败: ${e.message}")
+            }
+            if (adopted) {
+                previous?.takeIf { it.asBinder() != candidate.asBinder() }?.let { old ->
+                    runCatching { old.disconnect() }
+                }
+                TaskSchedulePublisher.changed()
+            }
+        }
+    }
+
+    private const val PROTECTION_HANDOFF_WAIT_MS = 8_000L
+
     /**
-     * 独立申请和续期任务保护，失败或守护响应缓慢时不阻塞签到线程。
-     * 任务结束后取消返回的作业；即使申请结果迟到，也会释放对应租约。
-     *
-     * @param runId 本批签到的唯一标识
-     * @return 负责申请、续期及释放保护的后台作业
+     * 独立申请和续期任务防冻结保护，失败或不在线时不阻塞签到执行。
+     * 切号交接时允许有限等待上一批释放保护，避免新账号整批失去防冻结保护。
      */
     fun protect(runId: String): Job = scope.launch {
-        if (!protectionMutex.tryLock()) {
-            LogUtil.w("上一次任务保护尚未清理完成，本次签到按普通模式执行")
-            return@launch
-        }
-        var connected: IHostSession? = null
+        var locked = false
         try {
-            val available = connect() ?: return@launch
-            coroutineContext.ensureActive()
-            check(runtimeReady && QApplicationUtil.currentUin > 10000) { "宿主账号尚未就绪" }
-            connected = available
-            val result = available.beginRun(runId)
-            coroutineContext.ensureActive()
-            check(result.getBoolean("success")) { result.getString("error") ?: "无法申请任务防冻结保护" }
-            if (result.getBoolean("disabled")) {
-                result.getString("protectionError")?.let { LogUtil.w("未启用任务保护，签到继续按普通模式执行: $it") }
+            withTimeoutOrNull(PROTECTION_HANDOFF_WAIT_MS) {
+                protectionMutex.lock()
+                locked = true
+            }
+            if (!locked) {
+                LogUtil.w("上一次任务保护释放超时，本次签到按普通模式执行 run=$runId")
                 return@launch
             }
-            while (isActive) {
-                delay(WakeProtocol.HEARTBEAT_MS)
-                if (!available.heartbeat(runId)) {
-                    LogUtil.w("任务保护续期失败，签到继续按普通模式执行 run=$runId")
-                    break
+            var active: IHostSession? = null
+            try {
+                val current = currentSession() ?: return@launch
+                coroutineContext.ensureActive()
+                if (!runtimeReady || QApplicationUtil.currentUin <= 10000) return@launch
+                runCatching { current.ready() }
+                active = current
+                val result = current.beginRun(runId)
+                coroutineContext.ensureActive()
+                if (result.getBoolean("disabled")) {
+                    result.getString("protectionError")?.let {
+                        LogUtil.w("未启用任务保护，签到按普通模式执行: $it")
+                    }
+                    return@launch
+                }
+                while (isActive) {
+                    delay(WakeProtocol.HEARTBEAT_MS)
+                    if (!current.heartbeat(runId)) {
+                        LogUtil.w("任务保护续期失败，签到继续按普通模式执行 run=$runId")
+                        break
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LogUtil.w("任务保护不可用，签到继续按普通模式执行 run=$runId: ${e.message}")
+            } finally {
+                active?.let {
+                    runCatching { it.finishRun(runId) }
+                        .onFailure { err -> LogUtil.w("释放任务保护失败: ${err.message}") }
                 }
             }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            LogUtil.w("任务保护不可用，签到继续按普通模式执行 run=$runId: ${e.message}")
         } finally {
-            try {
-                connected?.let { finish(runId, it) }
-            } finally {
-                protectionMutex.unlock()
-            }
+            if (locked) protectionMutex.unlock()
         }
     }
-    private fun finish(runId: String, connected: IHostSession) {
-        runCatching { connected.finishRun(runId) }.onFailure { LogUtil.w("释放任务保护失败，将由守护进程超时清理: ${it.message}") }
-    }
+
     fun publish(nextAt: Long): Boolean {
-        val connected = currentSession() ?: return false
-        connected.publishSchedule(nextAt)
+        val current = currentSession() ?: return false
+        current.publishSchedule(nextAt)
         return true
     }
 }

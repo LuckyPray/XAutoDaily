@@ -1,6 +1,5 @@
 package me.teble.xposed.autodaily.shizuku
 
-import android.util.AtomicFile
 import kotlinx.collections.immutable.persistentMapOf
 import me.teble.xposed.autodaily.application.xaApp
 import me.teble.xposed.autodaily.config.PACKAGE_NAME_QQ
@@ -23,18 +22,9 @@ object ShizukuConfigStore {
             ),
         )
         val externalDir = checkNotNull(xaApp.getExternalFilesDir(null)) {
-            "外部配置目录不可用"
+            "无法访问配置目录，请检查存储权限"
         }
         val dir = File(externalDir, "conf")
-        check(dir.isDirectory || dir.mkdirs()) { "无法创建配置目录: $dir" }
-        val file = AtomicFile(File(dir, "conf.json"))
-        val stream = file.startWrite()
-        try {
-            stream.write(conf.toJsonString().toByteArray(Charsets.UTF_8))
-            file.finishWrite(stream)
-        } catch (e: Throwable) {
-            file.failWrite(stream)
-            throw e
-        }
+        writeFileAtomically(File(dir, "conf.json"), conf.toJsonString().toByteArray(Charsets.UTF_8))
     }
 }

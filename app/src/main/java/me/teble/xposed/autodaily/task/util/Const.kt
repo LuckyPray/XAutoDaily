@@ -10,7 +10,6 @@ object Const {
     const val LAST_FETCH_TIME = "last_fetch_time"
     const val BLOCK_UPDATE_ONE_DAY = "block_update_one_day"
     const val BLOCK_UPDATE_VERSION = "block_update_version"
-    const val ACKNOWLEDGED_DAEMON_MISMATCH = "acknowledged_daemon_mismatch"
     const val GLOBAL_ENABLE = "global_enable"
     const val ENABLE = "enable"
     const val USED_THREAD_POOL = "used_thread_pool"

@@ -38,7 +38,7 @@ fun WakeDiagnosticDialog(result: WakeTestResult, onDismiss: () -> Unit) {
     var copied by remember(result) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${result.hostName} 唤醒检查") },
+        title = { Text("${result.hostName} 唤醒测试") },
         text = {
             Column(
                 modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
@@ -62,9 +62,9 @@ fun WakeDiagnosticDialog(result: WakeTestResult, onDismiss: () -> Unit) {
                         )
                     }
                 }
-                Text("只检查唤醒能力，不执行签到。可截图或复制结果反馈。", fontSize = 12.sp)
+                Text("仅测试唤醒，不会执行签到；遇到问题可截图或复制详情反馈", fontSize = 12.sp)
                 TextButton(onClick = { expanded = !expanded }) {
-                    Text(if (expanded) "收起诊断详情" else "查看诊断详情", color = colors.themeColor)
+                    Text(if (expanded) "收起详情" else "查看详情", color = colors.themeColor)
                 }
                 if (expanded) {
                     SelectionContainer {
@@ -77,11 +77,11 @@ fun WakeDiagnosticDialog(result: WakeTestResult, onDismiss: () -> Unit) {
             TextButton(
                 enabled = !result.running,
                 onClick = {
-                    ClipboardUtil.copy(context, result.details, "XAutoDaily 唤醒检查")
+                    ClipboardUtil.copy(context, result.details, "XAutoDaily 唤醒测试")
                     copied = true
                 }
             ) {
-                Text(if (copied) "已复制" else "复制诊断信息", color = colors.themeColor)
+                Text(if (copied) "已复制" else "复制详情", color = colors.themeColor)
             }
         },
         dismissButton = {

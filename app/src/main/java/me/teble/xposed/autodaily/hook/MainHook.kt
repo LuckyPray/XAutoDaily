@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.res.XModuleResources
-import android.net.Uri
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
@@ -55,7 +54,6 @@ import me.teble.xposed.autodaily.hook.proxy.ProxyManager
 import me.teble.xposed.autodaily.hook.proxy.activity.injectRes
 import me.teble.xposed.autodaily.hook.utils.ToastUtil
 import me.teble.xposed.autodaily.shizuku.HostDaemonClient
-import me.teble.xposed.autodaily.shizuku.WakeProtocol
 import me.teble.xposed.autodaily.ui.ConfUnit
 import me.teble.xposed.autodaily.utils.LogUtil
 import me.teble.xposed.autodaily.utils.TaskExecutor
@@ -177,7 +175,6 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 ProxyManager.init
                 filterAndHook()
                 doInit()
-                installWakeProviderHook()
             }
             if (ProcUtil.isTool) {
                 Log.d("XALog", "tool process: $hostProcessName")
@@ -313,22 +310,6 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             runCatching {
                 ServletPool.injectServlet()
             }.onFailure { LogUtil.e(it) }
-        }
-    }
-
-    private fun installWakeProviderHook() {
-        listOf("com.tencent.mqq.shared_file_accessor.ContentProviderImpl",
-            "androidx.lifecycle.ProcessLifecycleOwnerInitializer").forEach { name ->
-            runCatching {
-                val type = hostClassLoader.loadClass(name)
-                findMethod(type) { this.name == "getType" && parameterTypes.contentEquals(arrayOf(Uri::class.java)) }
-                    .hookAfter {
-                        val uri = it.args.firstOrNull() as? Uri
-                        if (uri?.path == WakeProtocol.WAKE_PATH) {
-                            HostDaemonClient.reconnect()
-                        }
-                    }
-            }.onFailure { LogUtil.d("可选唤醒 Provider 不可用: $name") }
         }
     }
 

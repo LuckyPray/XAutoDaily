@@ -4,661 +4,829 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Binder
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
-import android.util.AtomicFile
 import android.util.Log
 import kotlinx.collections.immutable.persistentHashMapOf
 import me.teble.xposed.autodaily.BuildConfig
-import me.teble.xposed.autodaily.IHostCallback
-import me.teble.xposed.autodaily.IHostBootstrap
 import me.teble.xposed.autodaily.IHostSession
 import me.teble.xposed.autodaily.IUserService
+import me.teble.xposed.autodaily.config.PACKAGE_NAME_QQ
 import me.teble.xposed.autodaily.utils.parse
-import org.json.JSONArray
-import org.json.JSONObject
+import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.UUID
 import kotlin.system.exitProcess
 
 /**
- * 以 Shizuku 授予的身份管理宿主会话、任务保护和预唤醒计划。
+ * 以 Shizuku 授予的特权身份管理宿主预唤醒与任务期临时防冻结。
  *
- * @param context 模块应用上下文
+ * 约束：stateLock 仅保护内存状态，严禁在持锁期间执行 /proc 扫描、子进程命令或 Binder IPC。
  */
 class UserService(private val context: Context) : IUserService.Stub() {
-    private val guard = Any()
-    private val worker = Executors.newScheduledThreadPool(2)
+    private val stateLock = Any()
+    private val configLock = Any()
     private val moduleUid = context.applicationInfo.uid
     private val userId = moduleUid / 100000
-    private val providerWake = ProviderWakeController(userId)
-    private val daemonInfo = DaemonBuild.read(context).apply {
-        putString("daemonInstance", UUID.randomUUID().toString())
-        putInt("daemonUid", Process.myUid())
-        putInt("daemonPid", Process.myPid())
-        putLong("daemonStartedAt", System.currentTimeMillis())
-        putLong("daemonStartedElapsed", SystemClock.elapsedRealtime())
-    }
-    private val am = AmUnfreezeController()
     private val directory = File("/storage/emulated/$userId/Android/data/${BuildConfig.APPLICATION_ID}/files/conf")
-    private val journal = AtomicFile(File(directory, "sticky-leases.json"))
-    private lateinit var schedules: DaemonScheduleStore
-    private var alarms: DaemonAlarmBackend? = null
-    private val armed = mutableMapOf<String, String>()
-    private val offeredAt = mutableMapOf<HostProcess, Long>()
-    private var lastAlarmAt = 0L
-    private val bootId = File("/proc/sys/kernel/random/boot_id").readText().trim()
+    private val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+
+    private val ioExecutor = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "xa-daemon-io").apply { isDaemon = true }
+    }
+    private val maintenance = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "xa-daemon-maint").apply { isDaemon = true }
+    }
+
+    private val wakeHelper = HostWakeHelper(userId)
+    private val unfreezer = HostUnfreezer(directory, userId)
+    private lateinit var alarmScheduler: DaemonAlarmScheduler
+
+    private val loadedApkPath: String = context.applicationInfo.sourceDir
+    private val loadedUpdatedAt: Long = runCatching {
+        context.packageManager.getPackageInfo(BuildConfig.APPLICATION_ID, 0).lastUpdateTime
+    }.getOrDefault(0L)
+
     private var conf = ShizukuConf(false, persistentHashMapOf())
     private val sessions = mutableMapOf<String, Session>()
-    private data class Wake(val id: String, val scheduledAt: Long, val deadline: Long,
-        var prepared: Boolean = false, var delivered: Boolean = false, var protectionReady: Boolean = false)
-    private val pending = mutableMapOf<String, Wake>()
-    private val status = mutableMapOf<String, Bundle>()
-    private val diagnostics = mutableMapOf<String, WakeDiagnostics>()
-    private val handshakes = mutableMapOf<String, HostHandshakeStatus>()
+    private val latestOffers = mutableMapOf<String, Session>()
+    private val pendingWakes = mutableMapOf<String, PendingWake>()
     private val wakeLocks = mutableMapOf<String, PowerManager.WakeLock>()
+    private val lastOfferAt = mutableMapOf<String, Long>()
+    private val protocolMismatch = mutableMapOf<String, Int>()
+    private val wakeWaiters = mutableMapOf<String, MutableList<CountDownLatch>>()
+
     @Volatile
     private var initialized = false
+
     @Volatile
     private var stopping = false
-    private val leases = StickyLeaseRegistry(
-        clock = SystemClock::elapsedRealtime,
-        alive = HostProcess::isAlive,
-        unfreeze = { process: HostProcess, sticky ->
-            val result = am.unfreeze(process.name, process.pid, sticky)
-            Log.i("XALog", "task protection ${process.name}/${process.pid} sticky=$sticky success=${result.success} ${result.error}")
-            diagnostics[process.name.substringBefore(':')]?.command(process, sticky, result)
-            result.success
-        },
-        journal = ::writeJournal,
-        recovered = readJournal(),
-        unavailable = am::isUnavailable,
+
+    @Volatile
+    private var configReadPending = false
+
+    private data class PendingWake(
+        val id: String,
+        val scheduledAt: Long,
+        val deadlineElapsed: Long,
     )
 
     init {
-        worker.execute {
-            synchronized(guard) {
-                runCatching {
-                    check(Process.myUid() in setOf(0, 2000)) { "守护进程必须以 root/shell 身份运行" }
-                    leases.sweep()
-                    loadConfig()
-                    schedules = DaemonScheduleStore(directory)
-                    initialized = true
-                    reconcileAlarms()
-                    Log.i("XALog", "任务守护进程已就绪 protocol=${WakeProtocol.VERSION} pid=${Process.myPid()} instance=${daemonInfo.getString("daemonInstance")}")
-                }.onFailure { Log.e("XALog", "守护进程初始化失败", it) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { HiddenApiBypass.addHiddenApiExemptions("L") }
+        }
+        ioExecutor.execute {
+            runCatching {
+                check(Process.myUid() in setOf(0, 2000)) { "守护进程必须以 root 或 shell 身份运行" }
+                unfreezer.sweep()
+                synchronized(configLock) {
+                    val loaded = tryReadConfig()
+                    if (loaded != null) {
+                        synchronized(stateLock) { conf = loaded }
+                        configReadPending = false
+                    } else {
+                        configReadPending = true
+                    }
+                }
+                alarmScheduler = DaemonAlarmScheduler(
+                    context = context,
+                    directory = directory,
+                    executor = ioExecutor,
+                    isEnabled = ::isHostEnabled,
+                    onHostDue = { pkg, checkAt -> prepareHost(pkg, checkAt) },
+                )
+                initialized = true
+                alarmScheduler.reconcile()
+                Log.i(
+                    TAG,
+                    "任务守护进程已就绪 protocol=${WakeProtocol.VERSION} uid=${Process.myUid()} " +
+                        "pid=${Process.myPid()} alarm=${alarmScheduler.backendName}",
+                )
+                offerDisconnectedHosts(force = true)
+            }.onFailure {
+                Log.e(TAG, "守护进程初始化失败", it)
             }
         }
-        worker.scheduleWithFixedDelay({
-            synchronized(guard) {
-                if (initialized) {
-                    runCatching { reconcileAlarms() }.onFailure { Log.e("XALog", "登记特权预唤醒失败，将重试", it) }
-                }
-                runCatching { watch() }.onFailure { Log.e("XALog", "任务保护清理失败，将重试", it) }
-                if (initialized) {
-                    runCatching { offerRunningHosts() }.onFailure { Log.w("XALog", "宿主 Binder 交接失败，将重试", it) }
-                }
-            }
-        }, 5, 5, TimeUnit.SECONDS)
+        maintenance.scheduleWithFixedDelay(
+            {
+                if (stopping || !initialized) return@scheduleWithFixedDelay
+                runCatching { runMaintenance() }.onFailure { Log.w(TAG, "守护定期维护异常", it) }
+            },
+            15,
+            15,
+            TimeUnit.SECONDS,
+        )
     }
 
-    private fun admin() {
+    private fun requireAdmin() {
         check(Binder.getCallingUid() == moduleUid) { "仅模块应用可管理守护进程" }
     }
-    private fun enabled(pkg: String) = !stopping && conf.enableKeepAlive && conf.alivePackages[pkg] == true
-    private fun validId(id: String) { require(id.matches(Regex("[a-zA-Z0-9_-]{1,80}"))) }
-    private fun loadConfig() {
-        conf = runCatching {
-            AtomicFile(File(directory, "conf.json")).openRead().bufferedReader().use { it.readText().parse<ShizukuConf>() }
-        }.getOrElse { Log.w("XALog", "读取守护配置失败", it); ShizukuConf(false, persistentHashMapOf()) }
+
+    private fun isHostEnabled(pkg: String): Boolean = synchronized(stateLock) {
+        !stopping && conf.enableKeepAlive && conf.alivePackages[pkg] == true
     }
 
-    override fun getProtocolVersion(): Int { admin(); return WakeProtocol.VERSION }
-    override fun getDaemonInfo(): Bundle { admin(); return Bundle(daemonInfo) }
-    override fun isRunning(): Boolean {
-        admin()
-        return synchronized(guard) {
-            initialized && !stopping && (WakeProtocol.hosts.none(::enabled) || alarms?.alive == true)
+    private fun requireValidId(id: String) {
+        require(id.matches(ID_PATTERN)) { "非法任务标识" }
+    }
+
+    private fun tryReadConfig(): ShizukuConf? = try {
+        val text = readFileAtomically(File(directory, "conf.json"))
+        if (text == null) {
+            // conf/ 可访问但 conf.json 缺失可能是存储隔离或外部瞬态异常，保留当前内存配置并在维护任务重试。
+            Log.w(TAG, "守护配置文件不存在，保留当前内存配置并在维护任务重试")
+            null
+        } else {
+            text.parse<ShizukuConf>()
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "读取守护配置失败，保留当前内存配置并在维护任务重试", e)
+        null
+    }
+
+    override fun isRunning(): Boolean = initialized && !stopping
+
+    override fun getDaemonInfo(): Bundle {
+        requireAdmin()
+        return Bundle().apply {
+            putInt("versionCode", BuildConfig.VERSION_CODE)
+            putString("versionName", BuildConfig.VERSION_NAME)
+            putString("apkPath", loadedApkPath)
+            putLong("updatedAt", loadedUpdatedAt)
+            putInt("protocol", WakeProtocol.VERSION)
+            putInt("daemonUid", Process.myUid())
+            putInt("daemonPid", Process.myPid())
+            putString("alarmBackend", if (::alarmScheduler.isInitialized) alarmScheduler.backendName else "init")
         }
     }
+
     override fun reloadConfig() {
-        admin()
-        synchronized(guard) {
-            loadConfig()
-            sessions.values.toList().filter { !enabled(it.pkg) }.forEach { it.close("宿主任务守护已关闭") }
-            pending.keys.toList().filter { !enabled(it) }.forEach { finishWake(it, "宿主任务守护已关闭") }
-            offeredAt.clear()
-            reconcileAlarms()
-        }
+        requireAdmin()
+        reloadConfigInternal(forceRearm = true)
     }
 
-    override fun openHostSession(pkg: String, uid: Int, pid: Int, callback: IHostCallback): IHostSession {
-        admin()
-        require(pkg in WakeProtocol.hosts && uid / 100000 == userId)
-        check(providerWake.packageInfo(pkg).applicationInfo?.uid == uid) { "宿主 UID 不匹配" }
-        val identity = checkNotNull(HostProcess.read(pid)) { "宿主进程不可见" }
-        check(identity.name == pkg && identity.uid == uid) { "仅允许宿主主进程连接" }
-        synchronized(guard) {
-            return createSession(pkg, identity, callback)
-        }
-    }
-
-    private fun createSession(pkg: String, identity: HostProcess, callback: IHostCallback): Session {
-        check(initialized && !stopping) { "守护进程尚未就绪" }
-        sessions.remove(pkg)?.close("宿主连接被替换")
-        return Session(pkg, identity, callback).also {
-            sessions[pkg] = it
-            handshakes.getOrPut(pkg) { HostHandshakeStatus() }.connected(it.id)
-        }
-    }
-
-    private fun offerRunningHosts() {
-        offeredAt.keys.removeAll { !it.isAlive() }
-        WakeProtocol.hosts.filter { enabled(it) && sessions[it]?.closed != false }.forEach { pkg ->
-            val info = runCatching { providerWake.packageInfo(pkg) }.getOrNull() ?: return@forEach
-            val uid = info.applicationInfo?.uid ?: return@forEach
-            HostProcess.find(pkg, uid).firstOrNull { it.name == pkg }?.let(::offerSession)
-        }
-    }
-
-    private fun offerSession(identity: HostProcess) {
-        val now = SystemClock.elapsedRealtime()
-        if (now - (offeredAt[identity] ?: -60_000) < 10_000) return
-        offeredAt[identity] = now
-        val offerId = UUID.randomUUID().toString()
-        val trace = handshakes.getOrPut(identity.name) { HostHandshakeStatus() }
-        trace.offer(identity, offerId)
-        val offer = object : IHostBootstrap.Stub() {
-            override fun connect(version: Int, callback: IHostCallback, hostInfo: Bundle): IHostSession {
-                return synchronized(guard) {
-                    if (!trace.isCurrent(offerId)) {
-                        trace.rejected(offerId, "已有更新的交接请求")
-                        error("交接请求已被更新，请等待新的广播")
-                    }
-                    trace.received(offerId, version, hostInfo)
-                    try {
-                        check(Binder.getCallingUid() == identity.uid) { "宿主 UID 与交接目标不一致" }
-                        check(Binder.getCallingPid() == identity.pid) { "宿主 PID 与交接目标不一致" }
-                        check(identity.isAlive()) { "宿主进程身份已变化或无法读取" }
-                        check(version == WakeProtocol.VERSION) { "宿主与守护协议不一致，请重启宿主" }
-                        check(SystemClock.elapsedRealtime() - now < 30_000) { "Binder 交接已过期" }
-                        check(enabled(identity.name)) { "宿主任务守护已关闭" }
-                        createSession(identity.name, identity, callback)
-                    } catch (e: Exception) {
-                        trace.failure(e.message ?: e.javaClass.simpleName)
-                        throw e
+    private fun reloadConfigInternal(forceRearm: Boolean) {
+        val toClose = mutableListOf<Session>()
+        val toCancelWakes = mutableListOf<PendingWake>()
+        var reloaded = false
+        // 串行读取与应用配置，防止并发开关造成旧值覆盖新值；读取失败时保留上次有效配置并在维护任务中重试。
+        synchronized(configLock) {
+            val updated = tryReadConfig()
+            if (updated == null) {
+                configReadPending = true
+                if (forceRearm && ::alarmScheduler.isInitialized) {
+                    alarmScheduler.reconcile(forceRearm = true)
+                }
+                return
+            }
+            configReadPending = false
+            reloaded = true
+            synchronized(stateLock) {
+                conf = updated
+                lastOfferAt.clear()
+                for (pkg in WakeProtocol.hosts) {
+                    if (!conf.enableKeepAlive || conf.alivePackages[pkg] != true) {
+                        latestOffers.remove(pkg)
+                        sessions.remove(pkg)?.let(toClose::add)
+                        pendingWakes.remove(pkg)?.let(toCancelWakes::add)
                     }
                 }
             }
+            if (::alarmScheduler.isInitialized) {
+                alarmScheduler.reconcile(forceRearm = forceRearm)
+            }
         }
+        if (reloaded) {
+            toClose.forEach { runCatching { it.close("宿主任务守护已关闭") } }
+            toCancelWakes.forEach { releaseWakeProtection(it.id) }
+            ioExecutor.execute { offerDisconnectedHosts(force = true) }
+        }
+    }
+
+    override fun getStatus(pkg: String): Bundle {
+        requireAdmin()
+        require(pkg in WakeProtocol.hosts)
+        val session = synchronized(stateLock) {
+            sessions[pkg]?.takeIf { it.isActive() }
+        }
+        val mismatch = synchronized(stateLock) { protocolMismatch[pkg] }
+        val plan = if (::alarmScheduler.isInitialized) alarmScheduler.getPlan(pkg) else null
+        return Bundle().apply {
+            putInt("daemonUid", Process.myUid())
+            putInt("daemonPid", Process.myPid())
+            putInt("protocol", WakeProtocol.VERSION)
+            putString("alarmBackend", if (::alarmScheduler.isInitialized) alarmScheduler.backendName else "init")
+            putLong("lastAlarmAt", if (::alarmScheduler.isInitialized) alarmScheduler.lastAlarmAt else 0L)
+            putBoolean("connected", session != null)
+            putBoolean("hostReady", session?.ready == true)
+            putInt("hostPid", session?.identity?.pid ?: -1)
+            putBoolean("unfreezeUnsupported", unfreezer.isUnsupported)
+            putBoolean("pendingRestore", unfreezer.hasPendingRestore())
+            if (mismatch != null) putInt("protocolMismatch", mismatch)
+            if (plan != null) {
+                putLong("target", plan.target)
+                putLong("checkAt", plan.checkAt)
+                putInt("attempts", plan.attempts)
+            }
+        }
+    }
+
+    override fun testWake(pkg: String): Bundle {
+        requireAdmin()
+        require(pkg in WakeProtocol.hosts)
+        val hostName = if (pkg == PACKAGE_NAME_QQ) "QQ" else "TIM"
+        val details = StringBuilder()
+        details.appendLine("守护身份: ${if (Process.myUid() == 0) "root" else "ADB"} (uid=${Process.myUid()}, pid=${Process.myPid()})")
+        details.appendLine("闹钟后端: ${if (::alarmScheduler.isInitialized) alarmScheduler.backendName else "未初始化"}")
+        details.appendLine("目标应用: $hostName ($pkg)")
+
+        if (!initialized || !isHostEnabled(pkg)) {
+            return buildWakeResult(
+                success = false,
+                partial = false,
+                summary = "尚未开启 $hostName 的任务守护",
+                providerState = "skipped",
+                connected = false,
+                hostReady = false,
+                protectionState = "skipped",
+                restoreState = "not_needed",
+                details = details.toString(),
+            )
+        }
+
+        // 1. 唤醒目标应用
+        var uid = -1
+        var processes: Set<HostProcess> = emptySet()
         try {
-            val result = providerWake.offer(Intent(WakeProtocol.ACTION_SESSION).setPackage(identity.name)
-                .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY or Intent.FLAG_RECEIVER_FOREGROUND)
-                .putExtra("pid", identity.pid).putExtra("version", WakeProtocol.VERSION)
-                .putExtra("daemonInstance", daemonInfo.getString("daemonInstance"))
-                .putExtra("offerId", offerId)
-                .putExtras(Bundle().apply { putBinder("bootstrap", offer) }))
-            trace.broadcast(result)
-            Log.i("XALog", "宿主交接广播 ${identity.name} pid=${identity.pid} result=$result offer=$offerId")
+            uid = checkNotNull(wakeHelper.packageInfo(pkg).applicationInfo).uid
+            wakeHelper.wake(pkg)
+            processes = HostProcess.find(pkg, uid)
+            check(processes.any { it.name == pkg }) { "未能拉起 $hostName，请检查是否被停用或限制自启" }
+            details.appendLine("唤醒 $hostName: 成功 (uid=$uid, 进程=${processes.joinToString { "${it.name}/${it.pid}" }})")
         } catch (e: Exception) {
-            trace.failure(e.cause?.message ?: e.message ?: e.javaClass.simpleName)
-            Log.w("XALog", "发送宿主交接失败，将重试", e)
+            val msg = e.cause?.message ?: e.message ?: e.javaClass.simpleName
+            details.appendLine("唤醒 $hostName: 失败 ($msg)")
+            return buildWakeResult(
+                success = false,
+                partial = false,
+                summary = "唤醒 $hostName 失败: $msg",
+                providerState = "failed",
+                connected = false,
+                hostReady = false,
+                protectionState = "skipped",
+                restoreState = "not_needed",
+                details = details.toString(),
+            )
         }
-    }
 
-    private inner class Session(val pkg: String, val identity: HostProcess, val callback: IHostCallback) : IHostSession.Stub() {
-        val id = UUID.randomUUID().toString()
-        var ready = false
-        @Volatile
-        var closed = false
-        var run: String? = null
-        val death = IBinder.DeathRecipient {
-            worker.execute { synchronized(guard) { close("宿主连接断开") } }
-        }
-        init { callback.asBinder().linkToDeath(death, 0) }
-        fun authenticate() {
-            check(Binder.getCallingUid() == identity.uid && Binder.getCallingPid() == identity.pid && !closed && identity.isAlive()) {
-                "宿主会话已失效"
+        val main = processes.first { it.name == pkg }
+        val extras = processes.filterTo(mutableSetOf()) { it != main }
+
+        // 2. 检查/等待模块回连就绪
+        var session = synchronized(stateLock) { sessions[pkg]?.takeIf { it.isActive() } }
+        if (session == null || !session.ready) {
+            val waiter = CountDownLatch(1)
+            synchronized(stateLock) {
+                wakeWaiters.getOrPut(pkg) { mutableListOf() }.add(waiter)
             }
-        }
-        override fun ready() {
-            authenticate()
-            synchronized(guard) {
-                if (ready) return
-                ready = true
-                handshakes[pkg]?.ready(id)
-                Log.i("XALog", "宿主握手就绪 $pkg pid=${identity.pid} daemon=${Process.myPid()} session=$id")
-                deliver(pkg)
-            }
-        }
-        override fun getSessionInfo(): Bundle {
-            authenticate()
-            return synchronized(guard) {
-                check(sessions[pkg] === this && !closed) { "宿主会话已被替换" }
-                Bundle(daemonInfo).apply {
-                    putString("sessionId", id)
-                    putInt("hostPid", identity.pid)
-                    putInt("hostUid", identity.uid)
-                    putBoolean("hostReady", ready)
-                }
-            }
-        }
-        override fun disconnect(reason: String) {
-            check(Binder.getCallingUid() == identity.uid && Binder.getCallingPid() == identity.pid)
-            synchronized(guard) { close(reason.take(512)) }
-        }
-        override fun beginRun(runId: String): Bundle {
-            authenticate(); validId(runId)
-            return synchronized(guard) {
-                if (!enabled(pkg)) return@synchronized Bundle().apply { putBoolean("success", true); putBoolean("disabled", true) }
-                if (run != null) return@synchronized Bundle().apply {
-                    putBoolean("success", true)
-                    putBoolean("disabled", true)
-                    putString("protectionError", "上一批任务保护尚未结束")
-                }
-                runCatching {
-                    check(enabled(pkg) && ready && run == null) { "宿主尚未就绪或已有任务执行中" }
-                    val protected = protect(pkg, runId) {
-                        leases.acquire(runId, HostProcess.find(pkg, identity.uid).also { check(identity in it) },
-                            WakeProtocol.MAX_RUN_MS, WakeProtocol.LEASE_TTL_MS)
-                    }
-                    if (!protected) {
-                        consumeWake(pkg)
-                        val reason = if (am.isUnavailable) "当前系统不支持任务防冻结" else "任务防冻结未能开启"
-                        setStatus(pkg, runId, "unprotected", "$reason，本次任务按普通模式执行")
-                        return@synchronized Bundle().apply {
-                            putBoolean("success", true)
-                            putBoolean("disabled", true)
-                            putBoolean("unfreezeUnsupported", am.isUnavailable)
-                            putString("protectionError", reason)
-                        }
-                    }
-                    acquireCpu(runId, WakeProtocol.MAX_RUN_MS)
-                    run = runId
-                    consumeWake(pkg)
-                    setStatus(pkg, runId, "running", "任务执行中")
-                    Bundle().apply { putBoolean("success", true) }
-                }.getOrElse {
-                    run = null
-                    releaseProtection(runId)
-                    consumeWake(pkg)
-                    Log.w("XALog", "申请任务保护失败，签到继续按普通模式执行", it)
-                    setStatus(pkg, runId, "unprotected", "任务保护不可用，本次任务按普通模式执行")
-                    Bundle().apply {
-                        putBoolean("success", true)
-                        putBoolean("disabled", true)
-                        putString("protectionError", it.message ?: "无法申请任务保护")
-                    }
-                }
-            }
-        }
-        override fun heartbeat(runId: String): Boolean {
-            authenticate()
-            return synchronized(guard) {
-                if (run != runId || !enabled(pkg) || !leases.renew(runId, WakeProtocol.LEASE_TTL_MS)) false
-                else runCatching {
-                    leases.attach(runId, HostProcess.find(pkg, identity.uid))
-                    true
-                }.getOrDefault(false)
-            }
-        }
-        override fun finishRun(runId: String) {
-            authenticate()
-            synchronized(guard) {
-                if (run == runId) {
-                    releaseProtection(runId)
-                    run = null
-                    setStatus(pkg, runId, "finished", "任务已结束，已请求解除防冻结")
-                } else if (pending[pkg]?.id == runId) finishWake(pkg, "宿主跳过本次任务")
-            }
-        }
-        override fun publishSchedule(nextAt: Long) {
-            authenticate()
-            synchronized(guard) { saveSchedule(pkg, nextAt, false) }
-        }
-        fun close(reason: String) {
-            if (closed) return
-            closed = true
-            handshakes[pkg]?.closed(id, reason)
-            runCatching { callback.onSessionClosed(reason) }
-            val previousRun = run
             try {
-                previousRun?.let { leases.release(it) }
+                if (session == null) {
+                    sendSessionOffer(main, force = true)
+                }
+                waiter.await(10, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
             } finally {
-                previousRun?.let(::releaseCpu)
-                run = null
-                callback.asBinder().unlinkToDeath(death, 0)
-                if (sessions[pkg] === this) sessions.remove(pkg)
+                synchronized(stateLock) { wakeWaiters[pkg]?.remove(waiter) }
             }
+            session = synchronized(stateLock) { sessions[pkg]?.takeIf { it.isActive() } }
         }
+
+        val connected = session != null
+        val hostReady = session?.ready == true
+        val mismatch = synchronized(stateLock) { protocolMismatch[pkg] }
+        details.appendLine("模块回连: ${if (connected) "已连接 (pid=${session?.identity?.pid})" else "未连接"}")
+        details.appendLine("账号状态: ${if (hostReady) "已就绪" else "未就绪"}")
+        if (mismatch != null) {
+            details.appendLine("版本不匹配: $hostName 模块协议=$mismatch, 守护=${WakeProtocol.VERSION}（请彻底重启 $hostName）")
+        }
+
+        // 3. 测试临时防冻结与恢复
+        val testId = "test-${UUID.randomUUID()}"
+        val acquire = unfreezer.acquire(testId, main, extras, 15_000L, 15_000L)
+        val restored = if (acquire.protected) unfreezer.release(testId) else !unfreezer.hasPendingRestore()
+        val protectionState = when {
+            acquire.protected -> "passed"
+            acquire.unsupported -> "unsupported"
+            else -> "failed"
+        }
+        val restoreState = when {
+            !acquire.protected && restored -> "not_needed"
+            restored -> "passed"
+            else -> "failed"
+        }
+        details.appendLine("防冻结保护: $protectionState ${acquire.reason}")
+        if (acquire.commandOutput.isNotBlank()) {
+            details.appendLine("命令输出: ${acquire.commandOutput.take(512)}")
+        }
+        details.appendLine("恢复系统冻结: $restoreState")
+
+        val summary = when {
+            mismatch != null -> "$hostName 中的模块仍是旧版本，请彻底重启 $hostName"
+            !connected -> "已拉起 $hostName，但模块未响应（请确认框架已勾选并重启）"
+            !hostReady -> "已连接 $hostName，但账号或模块尚未初始化完成"
+            !restored -> "防冻结状态尚未恢复，守护稍后会自动重试"
+            acquire.unsupported -> "$hostName 已正常唤醒（当前系统不支持防冻结，不影响正常签到）"
+            !acquire.protected -> "$hostName 已正常唤醒（防冻结未开启，不影响正常签到）"
+            else -> "$hostName 唤醒与防冻结测试均通过"
+        }
+        val success = connected && hostReady && restored
+        val partial = success && !acquire.protected
+        return buildWakeResult(
+            success = success,
+            partial = partial,
+            summary = summary,
+            providerState = "passed",
+            connected = connected,
+            hostReady = hostReady,
+            protectionState = protectionState,
+            restoreState = restoreState,
+            details = details.toString().trimEnd(),
+        )
     }
 
-    override fun wakeHost(pkg: String, runId: String, scheduledAt: Long) {
-        admin(); require(pkg in WakeProtocol.hosts); validId(runId)
-        prepareHost(pkg, runId, scheduledAt)
+    private fun buildWakeResult(
+        success: Boolean,
+        partial: Boolean,
+        summary: String,
+        providerState: String,
+        connected: Boolean,
+        hostReady: Boolean,
+        protectionState: String,
+        restoreState: String,
+        details: String,
+    ): Bundle = Bundle().apply {
+        putBoolean("success", success)
+        putBoolean("partial", partial)
+        putString("summary", summary)
+        putString("provider", providerState)
+        putBoolean("connected", connected)
+        putBoolean("hostReady", hostReady)
+        putString("protection", protectionState)
+        putString("restore", restoreState)
+        putString("details", details)
     }
 
-    private fun prepareHost(pkg: String, runId: String, scheduledAt: Long) {
-        require(scheduledAt >= 0)
-        val duration = if (scheduledAt == 0L) WakeProtocol.BOOTSTRAP_MS else
-            (scheduledAt - System.currentTimeMillis() + WakeProtocol.CRON_GRACE_MS)
-                .coerceIn(WakeProtocol.CRON_GRACE_MS, WakeProtocol.MAX_PREPARE_MS)
-        synchronized(guard) {
-            check(initialized && enabled(pkg)) { "未启用宿主任务守护" }
-            if (pending.containsKey(pkg) || sessions[pkg]?.run != null) return
-            if (scheduledAt == 0L) diagnostics[pkg] = WakeDiagnostics(runId)
-            else diagnostics.remove(pkg)
-            pending[pkg] = Wake(runId, scheduledAt, SystemClock.elapsedRealtime() + duration)
-            setStatus(pkg, runId, "waking", "正在通过 Provider 唤醒并等待宿主就绪")
-            try { acquireCpu("wake:$runId", duration) }
-            catch (e: Exception) {
-                finishWake(pkg, e.message ?: "无法申请唤醒保护")
-                throw e
-            }
+    private fun runMaintenance() {
+        if (isApkReplaced()) {
+            Log.i(TAG, "检测到模块 APK 已更新或卸载，旧守护进程退出 pid=${Process.myPid()}")
+            destroy()
+            return
         }
-        worker.execute {
-            runCatching {
-                val uid = checkNotNull(providerWake.packageInfo(pkg).applicationInfo).uid
-                val existing = HostProcess.find(pkg, uid)
-                var protectionReady = false
-                synchronized(guard) {
-                    if (pending[pkg]?.id != runId) return@execute
-                    if (existing.isNotEmpty()) {
-                        protectionReady = protect(pkg, runId) { leases.acquire("wake:$runId", existing, duration, duration) }
-                    }
-                    diagnostics[pkg]?.step("provider", "running")
+
+        // 1. 清理死亡会话
+        val deadSessions = synchronized(stateLock) {
+            sessions.values.filter { !it.isActive() }
+        }
+        deadSessions.forEach { runCatching { it.close("宿主进程或连接已退出") } }
+
+        // 2. 清理过期防冻结租约（在锁外执行 am 命令）
+        val expiredLeaseIds = unfreezer.sweep()
+        if (expiredLeaseIds.isNotEmpty()) {
+            synchronized(stateLock) {
+                for (id in expiredLeaseIds) {
+                    sessions.values.firstOrNull { it.activeRun == id }?.activeRun = null
+                    releaseCpuLocked(id)
                 }
-                providerWake.wake(pkg)
-                synchronized(guard) {
-                    if (pending[pkg]?.id != runId) return@execute
-                    val processes = HostProcess.find(pkg, uid)
-                    check(processes.any { it.name == pkg }) { "Provider 调用后仍未找到宿主主进程" }
-                    diagnostics[pkg]?.step("provider", "passed")
-                    val protected = protect(pkg, runId) {
-                        if (!protectionReady) leases.acquire("wake:$runId", processes, duration, duration)
-                        else leases.attach("wake:$runId", processes)
-                    }
-                    if (!protected) releaseProtection("wake:$runId")
-                    pending[pkg]?.protectionReady = protected
-                    pending[pkg]?.prepared = true
-                    if (sessions[pkg] == null) {
-                        val main = processes.first { it.name == pkg }
-                        offeredAt.remove(main)
-                        offerSession(main)
-                    }
-                    deliver(pkg)
-                }
-            }.onFailure { synchronized(guard) { if (pending[pkg]?.id == runId) finishWake(pkg, it.cause?.message ?: it.message ?: "唤醒失败") } }
-        }
-    }
-
-    private fun deliver(pkg: String) {
-        val request = pending[pkg] ?: return
-        val session = sessions[pkg]?.takeIf { it.ready && !it.closed } ?: return
-        if (request.delivered || !request.prepared) return
-        request.delivered = true
-        if (request.scheduledAt > 0) {
-            setStatus(pkg, request.id, "waiting", "宿主已提前唤醒，等待原有 Cron 执行")
-            session.callback.onWakeReady(request.id, request.scheduledAt)
-        } else finishWake(pkg, when {
-            am.isUnavailable -> "宿主已唤醒，当前系统不支持任务防冻结"
-            !request.protectionReady -> "宿主已唤醒，防冻结未能开启，签到仍可正常执行"
-            else -> "Provider 唤醒、宿主握手和防冻结恢复测试成功"
-        }, true)
-    }
-
-    /**
-     * 尝试申请防冻结，失败时继续普通唤醒和签到，未确认的恢复记录仍由租约管理器保留。
-     *
-     * @return 是否实际申请了防冻结保护
-     */
-    private fun protect(pkg: String, runId: String, action: () -> Unit): Boolean {
-        val diagnostic = diagnostics[pkg]?.takeIf { it.runId == runId && it.active }
-        if (!am.isUnavailable) {
-            diagnostic?.step("protection", "running")
-            try {
-                action()
-                diagnostic?.step("protection", "passed")
-                return true
-            } catch (e: Exception) {
-                Log.w("XALog", "防冻结未能开启，继续普通唤醒和签到 $pkg", e)
-                diagnostic?.protectionFailure(e.message ?: "无法申请防冻结保护")
             }
         }
-        if (am.isUnavailable) diagnostic?.unavailable(am.unavailableResult?.output.orEmpty())
-        return false
+
+        // 3. 清理超时预唤醒
+        val now = SystemClock.elapsedRealtime()
+        val expiredWakes = synchronized(stateLock) {
+            val keys = pendingWakes.filterValues { now >= it.deadlineElapsed }.keys.toList()
+            keys.mapNotNull { pendingWakes.remove(it) }
+        }
+        expiredWakes.forEach { wake ->
+            Log.i(TAG, "预唤醒等待超时，释放保护 wake=${wake.id}")
+            releaseWakeProtection(wake.id)
+        }
+
+        // 4. 若此前配置文件读取失败，尝试重新读取并恢复最新配置
+        if (configReadPending) {
+            reloadConfigInternal(forceRearm = false)
+        }
+
+        // 5. 校准预唤醒闹钟（落盘失败或后端异常时自动补偿）
+        if (::alarmScheduler.isInitialized) {
+            alarmScheduler.reconcile()
+        }
+
+        // 6. 低频补充交接（每 30 秒最多扫描一次未连接且已启用的宿主）
+        offerDisconnectedHosts(force = false)
     }
 
-    /**
-     * 原有 Cron 开始任务后结束对应预唤醒，防止普通执行仍被记为等待 Cron 超时。
-     */
-    private fun consumeWake(pkg: String) {
-        val request = pending.remove(pkg) ?: return
-        releaseProtection("wake:${request.id}")
-        diagnostics[pkg]?.takeIf { it.runId == request.id && it.active }
-            ?.finish("检查已由正在执行的任务接管", false, !leases.hasPendingRestore())
-    }
-    private fun finishWake(pkg: String, message: String, success: Boolean = false) {
-        val request = pending.remove(pkg) ?: return
-        releaseProtection("wake:${request.id}")
-        val restored = !leases.hasPendingRestore()
-        diagnostics[pkg]?.takeIf { it.runId == request.id }?.finish(message, success, restored)
-        val state = when {
-            !success || !restored -> "error"
-            !request.protectionReady -> "partial"
-            else -> "ready"
-        }
-        setStatus(pkg, request.id, state,
-            if (restored) message else "防冻结恢复未获确认，守护进程会继续重试")
-    }
-    private fun watch() {
-        sessions.values.toList().filter {
-            !it.identity.isAlive() || !it.callback.asBinder().isBinderAlive
-        }.forEach { it.close("宿主进程或回调已退出") }
-        leases.sweep().forEach { id ->
-            sessions.values.firstOrNull { it.run == id }?.let { session ->
-                session.run = null
-                setStatus(session.pkg, id, "unprotected", "任务保护已结束，签到继续按普通模式执行")
-            }
-            releaseCpu(id)
-        }
-        pending.filterValues { SystemClock.elapsedRealtime() >= it.deadline }.keys.toList().forEach {
-            val message = when {
-                pending[it]?.delivered == true -> "等待 Cron 超时，已请求解除防冻结"
-                sessions[it]?.closed == false -> "宿主已连接，但未在规定时间内确认账号与模块就绪"
-                else -> "宿主会话建立超时，请查看连接交接记录"
-            }
-            finishWake(it, message)
-        }
-    }
-    private fun setStatus(pkg: String, id: String, state: String, message: String) {
-        status[pkg] = Bundle().apply {
-            putString("runId", id); putString("state", state); putString("message", message)
-        }
-        Log.i("XALog", "$pkg $state: $message")
-    }
-    override fun getHostStatus(pkg: String): Bundle {
-        admin(); require(pkg in WakeProtocol.hosts)
-        return synchronized(guard) {
-            val connected = sessions[pkg]?.takeIf { !it.closed && it.identity.isAlive() && it.callback.asBinder().isBinderAlive }
-            (status[pkg]?.let(::Bundle) ?: Bundle()).apply { putBoolean("pendingRestore", leases.hasPendingRestore()) }
-                .apply {
-                    putAll(daemonInfo)
-                    putBoolean("connected", connected != null)
-                    putBoolean("hostReady", connected?.ready == true)
-                    putString("sessionId", connected?.id)
-                    putInt("hostPid", connected?.identity?.pid ?: -1)
-                    putBundle("handshake", handshakes[pkg]?.snapshot())
-                    putBoolean("unfreezeUnsupported", am.isUnavailable)
-                    putBundle("wakeDiagnostic", diagnostics[pkg]?.snapshot())
-                    putInt("alarmUid", alarms?.uid ?: -1); putBoolean("alarmAlive", alarms?.alive == true)
-                    putLong("lastAlarmAt", lastAlarmAt)
-                    if (::schedules.isInitialized) schedules.plans[pkg]?.let {
-                        putLong("target", it.target); putLong("checkAt", it.checkAt)
-                        putLong("revision", it.revision); putInt("attempts", it.attempts)
-                        putBoolean("armed", armed.containsKey(pkg))
-                    }
-                }
-        }
-    }
-
-    override fun publishSchedule(pkg: String, nextAt: Long, onlyIfAbsent: Boolean) {
-        admin(); require(pkg in WakeProtocol.hosts)
-        synchronized(guard) { saveSchedule(pkg, nextAt, onlyIfAbsent) }
-    }
-
-    private fun saveSchedule(pkg: String, nextAt: Long, onlyIfAbsent: Boolean) {
-        require(nextAt >= 0)
-        check(initialized && !stopping)
-        val previous = schedules.plans[pkg]
-        if (onlyIfAbsent && previous != null) return
-        val updated = WakePlan.replace(previous, nextAt)
-        if (updated != previous) {
-            schedules.save(pkg, updated)
-            Log.i("XALog", "守护已保存宿主计划 $pkg target=$nextAt revision=${updated.revision}")
-        }
-        reconcileAlarms()
-    }
-
-    /**
-     * 核对守护启动时加载的 APK。模块被替换或移除后退出当前实例，由模块本体重新绑定。
-     */
-    private fun requireCurrentApkPath(): String {
-        val loadedPath = checkNotNull(daemonInfo.getString("daemonApkPath"))
+    private fun isApkReplaced(): Boolean {
         val installed = try {
             context.packageManager.getPackageInfo(BuildConfig.APPLICATION_ID, 0)
         } catch (_: PackageManager.NameNotFoundException) {
-            null
+            return true
         }
-        val installedPath = installed?.applicationInfo?.sourceDir
-        if (installedPath == loadedPath && installed.lastUpdateTime == daemonInfo.getLong("daemonUpdatedAt") &&
-            File(loadedPath).isFile) return loadedPath
-
-        Log.i("XALog", "模块安装已变化，旧守护退出 pid=${Process.myPid()} loaded=$loadedPath installed=$installedPath")
-        // 新守护会读取租约和唤醒计划，旧实例只关闭自己的闹钟辅助进程。
-        alarms?.close()
-        exitProcess(0)
+        val currentPath = installed.applicationInfo?.sourceDir
+        return currentPath != loadedApkPath || installed.lastUpdateTime != loadedUpdatedAt || !File(loadedApkPath).isFile
     }
 
-    private fun reconcileAlarms() {
-        if (stopping) return
-        val apkPath = requireCurrentApkPath()
-        if (alarms?.alive != true) {
-            alarms?.close(); alarms = null; armed.clear()
-            // 即使当前没有计划任务，也保留辅助进程的管道，用于守护异常退出后的恢复。
-            if (WakeProtocol.hosts.none(::enabled)) return
-            alarms = DaemonAlarmBackend(context, userId, apkPath) { token, release ->
-                worker.execute {
-                    try { synchronized(guard) { alarmFired(token) } }
-                    catch (e: Exception) { Log.e("XALog", "守护预唤醒失败", e) }
-                    finally { release() }
+    private fun offerDisconnectedHosts(force: Boolean) {
+        if (stopping || !initialized) return
+        val now = SystemClock.elapsedRealtime()
+        val candidates = synchronized(stateLock) {
+            WakeProtocol.hosts.filter { pkg ->
+                conf.enableKeepAlive &&
+                    conf.alivePackages[pkg] == true &&
+                    sessions[pkg]?.isActive() != true &&
+                    (force || now - (lastOfferAt[pkg] ?: 0L) >= OFFER_INTERVAL_MS)
+            }
+        }
+        for (pkg in candidates) {
+            runCatching {
+                val uid = wakeHelper.packageInfo(pkg).applicationInfo?.uid ?: return@runCatching
+                val main = HostProcess.find(pkg, uid).firstOrNull { it.name == pkg }
+                if (main != null) {
+                    sendSessionOffer(main, force = force)
+                } else {
+                    synchronized(stateLock) { lastOfferAt[pkg] = SystemClock.elapsedRealtime() }
+                }
+            }.onFailure {
+                Log.w(TAG, "检测或交接宿主 $pkg 失败: ${it.message}")
+            }
+        }
+    }
+
+    private fun sendSessionOffer(identity: HostProcess, force: Boolean) {
+        val pkg = identity.name
+        val now = SystemClock.elapsedRealtime()
+        val session = synchronized(stateLock) {
+            if (sessions[pkg]?.let { it.isActive() && it.identity == identity } == true) return
+            if (!force && now - (lastOfferAt[pkg] ?: 0L) < OFFER_MIN_INTERVAL_MS) return
+            lastOfferAt[pkg] = now
+            Session(pkg, identity, now).also { latestOffers[pkg] = it }
+        }
+        val intent = Intent(WakeProtocol.ACTION_SESSION)
+            .setPackage(pkg)
+            .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY or Intent.FLAG_RECEIVER_FOREGROUND)
+            .putExtra("pid", identity.pid)
+            .putExtra("version", WakeProtocol.VERSION)
+            .putExtras(Bundle().apply { putBinder("session", session) })
+        runCatching {
+            val result = wakeHelper.offerSession(intent)
+            Log.i(TAG, "已发送宿主会话交接 $pkg pid=${identity.pid} result=$result")
+        }.onFailure {
+            Log.w(TAG, "发送宿主会话交接失败 $pkg", it)
+        }
+    }
+
+    private fun isPendingWake(pkg: String, wakeId: String): Boolean = synchronized(stateLock) {
+        !stopping && pendingWakes[pkg]?.id == wakeId
+    }
+
+    private fun prepareHost(pkg: String, scheduledAt: Long) {
+        val duration = (scheduledAt - System.currentTimeMillis() + WakeProtocol.CRON_GRACE_MS)
+            .coerceIn(WakeProtocol.CRON_GRACE_MS, WakeProtocol.MAX_PREPARE_MS)
+        val wakeId = UUID.randomUUID().toString()
+        val registered = synchronized(stateLock) {
+            if (!initialized || !isHostEnabled(pkg)) return
+            if (pkg in pendingWakes || sessions[pkg]?.activeRun != null) return
+            pendingWakes[pkg] = PendingWake(wakeId, scheduledAt, SystemClock.elapsedRealtime() + duration)
+            acquireCpuLocked("wake:$wakeId", duration)
+            true
+        }
+        if (!registered) return
+
+        runCatching {
+            val uid = checkNotNull(wakeHelper.packageInfo(pkg).applicationInfo).uid
+            val existing = HostProcess.find(pkg, uid)
+            val existingMain = existing.firstOrNull { it.name == pkg }
+            if (existingMain != null) {
+                unfreezer.acquire("wake:$wakeId", existingMain, existing - existingMain, duration, duration)
+                if (!isPendingWake(pkg, wakeId)) {
+                    releaseWakeProtection(wakeId)
+                    return
+                }
+            }
+            wakeHelper.wake(pkg)
+            val processes = HostProcess.find(pkg, uid)
+            val main = processes.firstOrNull { it.name == pkg }
+                ?: error("Provider 调用后仍未找到宿主主进程")
+            if (!isPendingWake(pkg, wakeId)) {
+                releaseWakeProtection(wakeId)
+                return
+            }
+            val attached = existingMain != null && existingMain == main &&
+                unfreezer.renewAndAttach("wake:$wakeId", duration, processes)
+            if (!attached) {
+                if (existingMain != null) runCatching { unfreezer.release("wake:$wakeId") }
+                unfreezer.acquire("wake:$wakeId", main, processes - main, duration, duration)
+            }
+            // 申请或续期防冻结期间若预唤醒已失效或被正式任务接管，立即回收孤儿租约。
+            if (!isPendingWake(pkg, wakeId)) {
+                releaseWakeProtection(wakeId)
+                return
+            }
+            val needOffer = synchronized(stateLock) { sessions[pkg]?.isActive() != true }
+            if (needOffer) {
+                sendSessionOffer(main, force = true)
+            }
+            Log.i(TAG, "预唤醒完成 $pkg pid=${main.pid} target=$scheduledAt")
+        }.onFailure { e ->
+            Log.w(TAG, "预唤醒宿主失败 $pkg: ${e.message}")
+            synchronized(stateLock) {
+                if (pendingWakes[pkg]?.id == wakeId) pendingWakes.remove(pkg)
+            }
+            releaseWakeProtection(wakeId)
+        }
+    }
+
+    private fun consumePendingWake(pkg: String) {
+        val wake = synchronized(stateLock) { pendingWakes.remove(pkg) } ?: return
+        releaseWakeProtection(wake.id)
+    }
+
+    private fun releaseWakeProtection(wakeId: String) {
+        val leaseKey = "wake:$wakeId"
+        runCatching { unfreezer.release(leaseKey) }
+        synchronized(stateLock) { releaseCpuLocked(leaseKey) }
+    }
+
+    private fun acquireCpuLocked(id: String, timeoutMs: Long) {
+        val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "XAutoDaily:task:$id").apply {
+            setReferenceCounted(false)
+            acquire(timeoutMs + 30_000)
+        }
+        wakeLocks.put(id, lock)?.let { if (it.isHeld) runCatching { it.release() } }
+    }
+
+    private fun releaseCpuLocked(id: String) {
+        wakeLocks.remove(id)?.let { if (it.isHeld) runCatching { it.release() } }
+    }
+
+    private fun notifyWaiters(pkg: String) {
+        val waiters = synchronized(stateLock) { wakeWaiters[pkg]?.toList().orEmpty() }
+        waiters.forEach { it.countDown() }
+    }
+
+    private inner class Session(
+        val pkg: String,
+        val identity: HostProcess,
+        private val offeredAtElapsed: Long,
+    ) : IHostSession.Stub() {
+        @Volatile
+        var attached = false
+
+        @Volatile
+        var ready = false
+
+        @Volatile
+        var closed = false
+
+        @Volatile
+        var activeRun: String? = null
+
+        private var clientToken: IBinder? = null
+        private val deathRecipient = IBinder.DeathRecipient {
+            ioExecutor.execute {
+                close("宿主连接断开")
+                if (!stopping) {
+                    runCatching {
+                        maintenance.schedule({ offerDisconnectedHosts(force = true) }, 3, TimeUnit.SECONDS)
+                    }
                 }
             }
         }
-        val backend = alarms ?: return
-        WakeProtocol.hosts.forEach { pkg ->
-            val previous = schedules.plans[pkg]
-            val plan = previous?.catchUp(System.currentTimeMillis())
-            if (plan != null && plan != previous) schedules.save(pkg, plan)
-            val token = plan?.takeIf { enabled(pkg) && it.active }?.let { "$pkg:${it.revision}" }
-            if (armed[pkg] == token) return@forEach
-            armed.remove(pkg)?.let(backend::remove)
-            if (token != null) {
-                val at = plan.alarmAt(System.currentTimeMillis())
-                backend.set(token, at)
-                armed[pkg] = token
-                Log.i("XALog", "守护已登记预唤醒 $pkg at=$at target=${plan.checkAt} alarmUid=${backend.uid}")
+
+        fun isActive(): Boolean = attached && !closed && identity.isAlive() && clientToken?.isBinderAlive == true
+
+        private fun authenticate() {
+            check(
+                attached && !closed &&
+                    Binder.getCallingUid() == identity.uid &&
+                    Binder.getCallingPid() == identity.pid &&
+                    identity.isAlive(),
+            ) { "宿主会话已失效" }
+        }
+
+        override fun attach(clientToken: IBinder, protocolVersion: Int): Boolean {
+            if (Binder.getCallingUid() != identity.uid || Binder.getCallingPid() != identity.pid) {
+                return false
+            }
+            if (!identity.isAlive() || !isHostEnabled(pkg)) return false
+            if (SystemClock.elapsedRealtime() - offeredAtElapsed > 30_000L) return false
+            if (protocolVersion != WakeProtocol.VERSION) {
+                synchronized(stateLock) { protocolMismatch[pkg] = protocolVersion }
+                Log.w(TAG, "宿主 $pkg 协议不兼容: host=$protocolVersion daemon=${WakeProtocol.VERSION}")
+                notifyWaiters(pkg)
+                return false
+            }
+
+            val previous: Session?
+            synchronized(stateLock) {
+                if (closed || stopping || !initialized) return false
+                // 仅接受最近一次有效交接，且已有同进程活动会话时不重复替换，防止冲掉正在执行的任务保护。
+                if (latestOffers[pkg] !== this) return false
+                val existing = sessions[pkg]
+                if (existing != null && existing.isActive() && existing.identity == identity) return false
+                runCatching { clientToken.linkToDeath(deathRecipient, 0) }
+                    .onFailure { return false }
+                this.clientToken = clientToken
+                attached = true
+                previous = sessions.put(pkg, this)
+                protocolMismatch.remove(pkg)
+            }
+            if (previous != null && previous !== this) {
+                runCatching { previous.close("宿主连接已替换") }
+            }
+            Log.i(TAG, "宿主会话已建立 $pkg pid=${identity.pid}")
+            return true
+        }
+
+        override fun ready() {
+            authenticate()
+            val newlyReady = synchronized(stateLock) {
+                if (ready) false else {
+                    ready = true
+                    true
+                }
+            }
+            if (newlyReady) {
+                Log.i(TAG, "宿主已就绪 $pkg pid=${identity.pid}")
+                notifyWaiters(pkg)
             }
         }
-    }
 
-    private fun alarmFired(token: String) {
-        val pkg = armed.entries.firstOrNull { it.value == token }?.key ?: return
-        armed.remove(pkg)
-        if (!enabled(pkg)) return
-        val plan = schedules.plans[pkg] ?: return
-        val now = System.currentTimeMillis()
-        // 系统时间变化或闹钟投递延迟时，改为准备下一次 Cron 检查。
-        val current = plan.catchUp(now)
-        if (current != plan || current.checkAt - now > WakeProtocol.PRE_WAKE_MS + 1_000) {
-            if (current != plan) schedules.save(pkg, current)
-            reconcileAlarms(); return
+        override fun beginRun(runId: String): Bundle {
+            authenticate()
+            requireValidId(runId)
+            if (!isHostEnabled(pkg)) {
+                return Bundle().apply {
+                    putBoolean("disabled", true)
+                }
+            }
+            val alreadyRunning = synchronized(stateLock) { activeRun != null }
+            if (alreadyRunning) {
+                return Bundle().apply {
+                    putBoolean("disabled", true)
+                    putString("protectionError", "上一批任务保护尚未结束")
+                }
+            }
+
+            // 在锁外执行 /proc 查找和 am unfreeze
+            val processes = HostProcess.find(pkg, identity.uid)
+            val main = processes.firstOrNull { it == identity } ?: identity
+            val outcome = unfreezer.acquire(
+                id = runId,
+                main = main,
+                extras = processes - main,
+                durationMs = WakeProtocol.MAX_RUN_MS,
+                ttlMs = WakeProtocol.LEASE_TTL_MS,
+            )
+
+            if (!outcome.protected) {
+                consumePendingWake(pkg)
+                return Bundle().apply {
+                    putBoolean("disabled", true)
+                    putBoolean("unfreezeUnsupported", outcome.unsupported)
+                    putString("protectionError", outcome.reason.ifBlank { "任务防冻结未能开启" })
+                }
+            }
+
+            // 先持有正式任务 WakeLock，再释放预唤醒锁，避免交接空窗。
+            val committed = synchronized(stateLock) {
+                if (closed || stopping || activeRun != null) {
+                    false
+                } else {
+                    activeRun = runId
+                    acquireCpuLocked(runId, WakeProtocol.MAX_RUN_MS)
+                    true
+                }
+            }
+            if (!committed) {
+                unfreezer.release(runId)
+                consumePendingWake(pkg)
+                return Bundle().apply {
+                    putBoolean("disabled", true)
+                    putString("protectionError", "会话已关闭")
+                }
+            }
+            consumePendingWake(pkg)
+            return Bundle().apply { putBoolean("disabled", false) }
         }
-        // 调用 Provider 前先保存重试计划，避免守护退出后丢失唯一的唤醒机会。
-        schedules.save(pkg, plan.consumed())
-        lastAlarmAt = now
-        Log.i("XALog", "守护预唤醒触发 $pkg target=${plan.checkAt} now=$now")
-        prepareHost(pkg, UUID.randomUUID().toString(), plan.checkAt)
-        reconcileAlarms()
+
+        override fun heartbeat(runId: String): Boolean {
+            authenticate()
+            val valid = synchronized(stateLock) { activeRun == runId && !closed } && isHostEnabled(pkg)
+            if (!valid) return false
+            val processes = HostProcess.find(pkg, identity.uid)
+            return unfreezer.renewAndAttach(runId, WakeProtocol.LEASE_TTL_MS, processes)
+        }
+
+        override fun finishRun(runId: String) {
+            authenticate()
+            val owned = synchronized(stateLock) {
+                if (activeRun == runId) {
+                    activeRun = null
+                    releaseCpuLocked(runId)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (owned) {
+                runCatching { unfreezer.release(runId) }
+            }
+        }
+
+        override fun publishSchedule(nextAt: Long) {
+            authenticate()
+            if (::alarmScheduler.isInitialized) {
+                alarmScheduler.saveSchedule(pkg, nextAt)
+            }
+        }
+
+        override fun disconnect() {
+            if (Binder.getCallingUid() != identity.uid || Binder.getCallingPid() != identity.pid) return
+            ioExecutor.execute { close("宿主主动断开") }
+        }
+
+        fun close(reason: String) {
+            val previousRun: String?
+            val token: IBinder?
+            synchronized(stateLock) {
+                if (closed) return
+                closed = true
+                previousRun = activeRun
+                activeRun = null
+                previousRun?.let(::releaseCpuLocked)
+                token = clientToken
+                clientToken = null
+                if (sessions[pkg] === this) sessions.remove(pkg)
+            }
+            runCatching { token?.unlinkToDeath(deathRecipient, 0) }
+            if (previousRun != null) {
+                runCatching { unfreezer.release(previousRun) }
+                    .onFailure { Log.w(TAG, "关闭会话时释放防冻结失败 run=$previousRun", it) }
+            }
+            Log.i(TAG, "宿主会话已关闭 $pkg pid=${identity.pid}: $reason")
+        }
     }
 
-    private fun acquireCpu(id: String, timeout: Long) {
-        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "XAutoDaily:task:$id")
-        lock.setReferenceCounted(false)
-        // 清理任务每五秒执行一次，am 命令也有执行超时，需预留恢复 sticky 状态的时间，
-        // 避免系统自动释放最后一个 CPU 唤醒锁后，清理任务因休眠而延迟。
-        lock.acquire(timeout + 30_000)
-        wakeLocks.put(id, lock)?.let { if (it.isHeld) it.release() }
-    }
-    private fun releaseCpu(id: String) { wakeLocks.remove(id)?.let { if (it.isHeld) it.release() } }
-
-    /**
-     * 释放辅助保护，恢复失败时保留租约记录供后续重试，不向签到流程传播异常。
-     */
-    private fun releaseProtection(id: String) {
-        runCatching { leases.release(id) }.onFailure { Log.w("XALog", "恢复任务保护失败，将继续重试 run=$id", it) }
-        runCatching { releaseCpu(id) }.onFailure { Log.w("XALog", "释放任务唤醒锁失败 run=$id", it) }
+    override fun setGlobalSetting(key: String, value: String): Boolean {
+        requireAdmin()
+        return setGlobalSettingDirect(key, value)
     }
 
-    private fun readJournal(): Set<HostProcess> = runCatching {
-        val json = JSONObject(journal.openRead().bufferedReader().use { it.readText() })
-        if (json.optString("bootId") != bootId) return emptySet()
-        val entries = json.getJSONArray("processes")
-        (0 until entries.length()).map { entries.getJSONObject(it) }.mapNotNull {
-            val p = HostProcess(it.getInt("pid"), it.getInt("uid"), it.getString("name"), it.getLong("start"))
-            p.takeIf { p.uid / 100000 == userId && p.isAlive() }
-        }.toSet()
-    }.getOrElse { emptySet() }
-    private fun writeJournal(processes: Set<HostProcess>) {
-        check(directory.isDirectory || directory.mkdirs())
-        val array = JSONArray()
-        processes.forEach { p -> array.put(JSONObject().put("pid", p.pid).put("uid", p.uid).put("name", p.name).put("start", p.startTicks)) }
-        val stream = journal.startWrite()
-        try {
-            stream.write(JSONObject().put("bootId", bootId).put("processes", array).toString().toByteArray())
-            journal.finishWrite(stream)
-        } catch (e: Exception) { journal.failWrite(stream); throw e }
+    override fun getGlobalSetting(key: String): String? {
+        requireAdmin()
+        return getGlobalSettingDirect(key)
     }
 
-    override fun execShell(shell: String): String {
-        admin()
-        val process = Runtime.getRuntime().exec(shell)
-        return process.inputStream.bufferedReader().use { it.readText() }
+    override fun exit() {
+        requireAdmin()
+        destroy()
     }
-    override fun unfreezeHostProcess(processName: String?, sticky: Boolean): Bundle {
-        admin()
-        require(!sticky) { "请通过任务会话申请有期限的防冻结保护" }
-        val result = am.unfreeze(processName, false)
-        return Bundle().apply { putBoolean("success", result.success); putString("error", result.error); putString("output", result.output) }
-    }
-    override fun exit() { admin(); destroy() }
+
     override fun destroy() {
         check(Binder.getCallingUid() in setOf(moduleUid, 0, 2000))
-        synchronized(guard) {
+        val activeSessions: List<Session>
+        synchronized(stateLock) {
             if (stopping) return
-            stopping = true; initialized = false
-            alarms?.close(); alarms = null; armed.clear()
-            sessions.values.toList().forEach { session -> runCatching { session.close("守护进程停止") } }
-            runCatching { leases.close() }.onFailure { Log.e("XALog", "退出时恢复防冻结失败，已保留恢复记录", it) }
-            wakeLocks.keys.toList().forEach(::releaseCpu)
+            stopping = true
+            initialized = false
+            activeSessions = sessions.values.toList()
+            sessions.clear()
+            pendingWakes.clear()
+            wakeLocks.keys.toList().forEach(::releaseCpuLocked)
         }
-        worker.shutdownNow()
+        maintenance.shutdownNow()
+        if (::alarmScheduler.isInitialized) {
+            runCatching { alarmScheduler.close() }
+        }
+        activeSessions.forEach { runCatching { it.close("守护进程停止") } }
+        runCatching { unfreezer.close() }
+            .onFailure { Log.e(TAG, "退出时恢复防冻结失败，已保留记录", it) }
+        ioExecutor.shutdownNow()
         exitProcess(0)
+    }
+
+    companion object {
+        private const val TAG = "XALog"
+        private const val OFFER_INTERVAL_MS = 30_000L
+        private const val OFFER_MIN_INTERVAL_MS = 10_000L
+        private val ID_PATTERN = Regex("[a-zA-Z0-9_-]{1,80}")
     }
 }

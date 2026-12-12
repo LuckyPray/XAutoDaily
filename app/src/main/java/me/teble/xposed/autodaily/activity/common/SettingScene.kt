@@ -217,7 +217,7 @@ private fun CommonLayout(
                     .clip(SmootherShape(12.dp)),
                 enable = untrustedTouchEvents,
                 text = "允许悬浮窗下方点击",
-                infoText = "解决部分悬浮窗遮挡后无法点击的问题。需要 Shizuku。",
+                infoText = "解决部分悬浮窗遮挡后无法点击的问题，需要 Shizuku",
                 clickEnabled = shizukuEnable,
                 onClick = updateUntrustedTouchEvents
             )
@@ -261,7 +261,7 @@ private fun ShizukuLayout(
                 .clip(SmootherShape(12.dp)),
             enable = keepAlive,
             text = "启用任务守护",
-            infoText = "提前唤醒应用，减少后台休眠导致的任务中断。需保持 Shizuku 运行。",
+            infoText = "任务到期前提前唤醒 QQ/TIM，减少后台休眠或冻结导致的漏签，需保持 Shizuku 运行",
             clickEnabled = shizukuEnable,
             onClick = updateKeepAliveChecked
         )
@@ -270,7 +270,7 @@ private fun ShizukuLayout(
 
             KeepTimeItem(
                 title = "QQ 任务守护",
-                info = "点击检查 QQ 唤醒能力，不执行签到。",
+                info = "点击测试唤醒 QQ（不会执行签到）",
                 keepAlive = keepAlive,
                 shizukuEnable = shizukuEnable,
                 hostKeepAlive = qqKeepAlive,
@@ -286,7 +286,7 @@ private fun ShizukuLayout(
 
             KeepTimeItem(
                 title = "TIM 任务守护",
-                info = "点击检查 TIM 唤醒能力，不执行签到。",
+                info = "点击测试唤醒 TIM（不会执行签到）",
                 keepAlive = keepAlive,
                 shizukuEnable = shizukuEnable,
                 hostKeepAlive = timKeepAlive,

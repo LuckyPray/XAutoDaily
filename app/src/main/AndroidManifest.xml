@@ -2,8 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- MIUI 和 HyperOS 将此权限作为运行时权限提供，其他 ROM 可能未定义该权限。 -->
-    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
@@ -55,12 +53,7 @@
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
-        <provider
-            android:name=".shizuku.HostBridgeProvider"
-            android:authorities="${applicationId}.hostbridge"
-            android:exported="true" />
-
-        <receiver android:name=".shizuku.HostWakeReceiver" android:exported="false">
+        <receiver android:name=".shizuku.DaemonBootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />

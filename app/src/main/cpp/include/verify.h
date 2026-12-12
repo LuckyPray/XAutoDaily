@@ -24,42 +24,87 @@ bool string2int(const std::string &str, int &value) {
 }
 
 std::string getModulePath(JNIEnv *env) {
-    jclass cMainHook = env->FindClass("me/teble/xposed/autodaily/hook/MainHook");
-    jclass cClass = env->FindClass("java/lang/Class");
-    jmethodID mGetClassLoader = env->GetMethodID(cClass, "getClassLoader",
-                                                 "()Ljava/lang/ClassLoader;");
-    jobject classloader = env->CallObjectMethod(cMainHook, mGetClassLoader);
-    jclass cClassloader = env->FindClass("java/lang/ClassLoader");
-    jmethodID mGetResource = env->GetMethodID(cClassloader, "findResource",
-                                              "(Ljava/lang/String;)Ljava/net/URL;");
-    jstring manifestPath = env->NewStringUTF("AndroidManifest.xml");
-    jobject url = env->CallObjectMethod(classloader, mGetResource, manifestPath);
-    jclass cURL = env->FindClass("java/net/URL");
-    jmethodID mGetPath = env->GetMethodID(cURL, "getPath", "()Ljava/lang/String;");
-    auto file = (jstring) env->CallObjectMethod(url, mGetPath);
-    const char *cStr = env->GetStringUTFChars(file, nullptr);
-    std::string filePathStr(cStr);
-    if (filePathStr.empty()) {
+    auto clearOnError = [env]() {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+    };
+    // 使用仅依赖 Android SDK 且保留混淆名称的模块类，避免在无 Xposed API 的守护进程中 FindClass 失败。
+    jclass cAnchor = env->FindClass("me/teble/xposed/autodaily/shizuku/NativeAlarmTimer");
+    if (cAnchor == nullptr || env->ExceptionCheck()) {
+        clearOnError();
         return {};
     }
-    std::string s = filePathStr.substr(5, filePathStr.size() - 26);
-    LOGD("module path -> %s", s.c_str());
+    jclass cClass = env->FindClass("java/lang/Class");
+    jclass cClassloader = env->FindClass("java/lang/ClassLoader");
+    jclass cURL = env->FindClass("java/net/URL");
+    if (cClass == nullptr || cClassloader == nullptr || cURL == nullptr || env->ExceptionCheck()) {
+        clearOnError();
+        return {};
+    }
+    jmethodID mGetClassLoader = env->GetMethodID(cClass, "getClassLoader", "()Ljava/lang/ClassLoader;");
+    jmethodID mGetResource = env->GetMethodID(cClassloader, "findResource", "(Ljava/lang/String;)Ljava/net/URL;");
+    jmethodID mGetPath = env->GetMethodID(cURL, "getPath", "()Ljava/lang/String;");
+    if (mGetClassLoader == nullptr || mGetResource == nullptr || mGetPath == nullptr || env->ExceptionCheck()) {
+        clearOnError();
+        return {};
+    }
+    jobject classloader = env->CallObjectMethod(cAnchor, mGetClassLoader);
+    if (classloader == nullptr || env->ExceptionCheck()) {
+        clearOnError();
+        return {};
+    }
+    jstring manifestPath = env->NewStringUTF("AndroidManifest.xml");
+    if (manifestPath == nullptr || env->ExceptionCheck()) {
+        clearOnError();
+        return {};
+    }
+    jobject url = env->CallObjectMethod(classloader, mGetResource, manifestPath);
+    env->DeleteLocalRef(manifestPath);
+    if (url == nullptr || env->ExceptionCheck()) {
+        clearOnError();
+        return {};
+    }
+    auto file = (jstring) env->CallObjectMethod(url, mGetPath);
+    if (file == nullptr || env->ExceptionCheck()) {
+        clearOnError();
+        return {};
+    }
+    const char *cStr = env->GetStringUTFChars(file, nullptr);
+    if (cStr == nullptr) {
+        clearOnError();
+        return {};
+    }
+    std::string filePathStr(cStr);
     env->ReleaseStringUTFChars(file, cStr);
+    // 期望格式: file:/path/to/base.apk!/AndroidManifest.xml
+    const std::string prefix = "file:";
+    const std::string suffix = "!/AndroidManifest.xml";
+    if (!filePathStr.starts_with(prefix) || !filePathStr.ends_with(suffix) ||
+        filePathStr.size() <= prefix.size() + suffix.size()) {
+        return {};
+    }
+    std::string s = filePathStr.substr(prefix.size(), filePathStr.size() - prefix.size() - suffix.size());
+    LOGD("module path -> %s", s.c_str());
     return s;
 }
 
 int getModulePathFd(JNIEnv *env) {
     auto apkPath = getModulePath(env);
+    if (apkPath.empty()) {
+        return -1;
+    }
     return sys_openat(AT_FDCWD, apkPath.c_str(), O_RDONLY, 0);
 }
 
 int getSelfApkFd() {
-    // walk through /proc/pid/fd to find the apk path
+    // walk through /proc/pid/fd to find the apk path, then open an owned fd
     std::string selfFdDir = "/proc/" + std::to_string(getpid()) + "/fd";
     DIR *dir = opendir(selfFdDir.c_str());
     if (dir == nullptr) {
         return -1;
     }
+    std::string apkPath;
     struct dirent *entry;
     while ((entry = readdir(dir)) != nullptr) {
         if (entry->d_type != DT_LNK) {
@@ -67,23 +112,22 @@ int getSelfApkFd() {
         }
         std::string linkPath = selfFdDir + "/" + entry->d_name;
         char buf[PATH_MAX] = {};
-        ssize_t len = sys_readlinkat(AT_FDCWD, linkPath.c_str(), buf, sizeof(buf));
-        if (len < 0) {
+        ssize_t len = sys_readlinkat(AT_FDCWD, linkPath.c_str(), buf, sizeof(buf) - 1);
+        if (len <= 0) {
             continue;
         }
         buf[len] = '\0';
         std::string path(buf);
-        if (path.starts_with("/data/app/") && path.find(STRING(PKG_NAME)) != std::string::npos && path.ends_with(".apk")) {
-            closedir(dir);
-            int resultFd = -1;
-            if (string2int(entry->d_name, resultFd)) {
-                return resultFd;
-            }
-            return -1;
+        if (path.find(STRING(PKG_NAME)) != std::string::npos && path.ends_with(".apk")) {
+            apkPath = std::move(path);
+            break;
         }
     }
     closedir(dir);
-    return -1;
+    if (apkPath.empty()) {
+        return -1;
+    }
+    return sys_openat(AT_FDCWD, apkPath.c_str(), O_RDONLY, 0);
 }
 
 std::string getBlockMd5(const std::string &block) {
@@ -96,22 +140,21 @@ bool checkSignature(JNIEnv *env, bool isInHostAsModule) {
         fd = getModulePathFd(env);
     } else {
         fd = getSelfApkFd();
+        if (fd < 0) {
+            fd = getModulePathFd(env);
+        }
     }
-    // fd is stolen from system, so we don't need to close it
     if (fd < 0) {
         LOGE("getSelfApkFd failed");
         return false;
     }
     int ret;
-    size_t fileSize = 0;
 #if defined(__LP64__)
     kernel_stat stat = {};
     ret = sys_fstat(fd, &stat);
-    fileSize = stat.st_size;
 #else
     kernel_stat64 stat = {};
-            ret = sys_fstat64(fd, &stat);
-            fileSize = stat.st_size;
+    ret = sys_fstat64(fd, &stat);
 #endif
     if (ret < 0) {
         sys_close(fd);
@@ -119,9 +162,7 @@ bool checkSignature(JNIEnv *env, bool isInHostAsModule) {
         return false;
     }
     auto signBlock = readSignBlock(fd);
-    if (isInHostAsModule) {
-        sys_close(fd);
-    }
+    sys_close(fd);
     auto cert = getV2SignCert(signBlock);
     std::string cert_str(cert.begin(), cert.end());
     std::string md5 = getBlockMd5(cert_str);

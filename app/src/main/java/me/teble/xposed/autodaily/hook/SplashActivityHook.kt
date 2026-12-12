@@ -25,7 +25,6 @@ import me.teble.xposed.autodaily.hook.base.hostVersionCode
 import me.teble.xposed.autodaily.hook.base.hostVersionName
 import me.teble.xposed.autodaily.hook.base.isInjectClassLoader
 import me.teble.xposed.autodaily.hook.base.modulePath
-import me.teble.xposed.autodaily.shizuku.HostDaemonClient
 import me.teble.xposed.autodaily.task.util.ConfigUtil
 import me.teble.xposed.autodaily.task.util.ConfigUtil.loadSaveConf
 import me.teble.xposed.autodaily.task.util.format
@@ -68,8 +67,6 @@ class SplashActivityHook : BaseHook() {
 
         findMethod(SplashActivity) { name == "doOnStart" }.hookAfter {
             val context = it.thisObject as Activity
-            // 宿主进入前台时异步重连守护，连接状态不再通过旧版文件锁判断。
-            HostDaemonClient.reconnect()
             scope.launch {
                 withContext(Dispatchers.IO) {
                     if (ConfUnit.metaInfoCache == null

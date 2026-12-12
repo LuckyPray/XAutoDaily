@@ -119,9 +119,15 @@
 -keep class * extends me.teble.xposed.autodaily.hook.base.BaseHook {
     <methods>;
 }
-# 保留 QQ 请求和响应方法的查找边界，防止 R8 将宿主类引用提前到桌面 UI 共用的回调中。
--keepclassmembers,allowshrinking,allowobfuscation class me.teble.xposed.autodaily.hook.bridge.MobileQQServiceBridge {
-    private static java.lang.reflect.Method *();
+# 禁止 R8 将引用宿主 stub 类（ToServiceMsg/FromServiceMsg/AppRuntime 等）的桥接与工具类横向合并到桌面 UI 类。
+-keep class me.teble.xposed.autodaily.hook.bridge.** {
+    *;
+}
+-keep class me.teble.xposed.autodaily.hook.utils.** {
+    *;
+}
+-keep class me.teble.xposed.autodaily.hook.FromServiceMsgHook$* {
+    *;
 }
 -keep class com.tencent.mmkv.** { *; }
 -keep class io.luckypray.dexkit.** { *; }
@@ -142,8 +148,11 @@
 -keep class me.teble.xposed.autodaily.shizuku.UserService {
     *;
 }
--keep class me.teble.xposed.autodaily.shizuku.DaemonAlarmProcess {
-    public static void main(java.lang.String[]);
+-keep class me.teble.xposed.autodaily.shizuku.ShizukuShellService {
+    *;
+}
+-keep class me.teble.xposed.autodaily.shizuku.NativeAlarmTimer {
+    <methods>;
 }
 # servlet混淆
 -keep class me.teble.xposed.autodaily.hook.inject.** {

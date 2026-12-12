@@ -91,9 +91,6 @@ object ConfUnit {
     var skipUpdateVersion: String?
         get() = xaConfig.getString(BLOCK_UPDATE_VERSION)
         set(value) = xaConfig.putString(BLOCK_UPDATE_VERSION, value)
-    internal var acknowledgedDaemonMismatch: String?
-        get() = xaConfig.getString(Const.ACKNOWLEDGED_DAEMON_MISMATCH)?.substringAfterLast('/')
-        set(value) = xaConfig.putString(Const.ACKNOWLEDGED_DAEMON_MISMATCH, value)
     var needShowUpdateLog: Boolean
         get() = xaConfig.getBoolean(NEED_SHOW_LOG, false)
         set(value) = xaConfig.putBoolean(NEED_SHOW_LOG, value)
