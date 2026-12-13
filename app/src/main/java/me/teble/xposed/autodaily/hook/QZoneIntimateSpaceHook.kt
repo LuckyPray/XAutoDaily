@@ -1,7 +1,7 @@
 package me.teble.xposed.autodaily.hook
 
-import com.github.kyuubiran.ezxhelper.utils.findMethod
-import com.github.kyuubiran.ezxhelper.utils.hookAfter
+import me.teble.xposed.autodaily.hook.core.findMethod
+import me.teble.xposed.autodaily.hook.core.hookAfter
 import me.teble.xposed.autodaily.hook.annotation.MethodHook
 import me.teble.xposed.autodaily.hook.base.BaseHook
 import me.teble.xposed.autodaily.hook.base.ProcUtil
@@ -24,7 +24,7 @@ class QZoneIntimateSpaceHook : BaseHook() {
         val coverPartClz = load("Lcom/qzone/reborn/intimate/part/QZoneIntimateSpaceCoverPart;")!!
         val viewModelClz = load("Lcom/qzone/reborn/intimate/viewmodel/QZIntimateCheckInViewModel;")!!
         findMethod(coverPartClz) { name == "onInitView" }.hookAfter { param ->
-            val instance = param.thisObject
+            val instance = param.thisObject!!
             runCatching {
                 val viewModel = instance.fieldValueAs<Any>(viewModelClz, false)!!
                 viewModel.getFields(false)

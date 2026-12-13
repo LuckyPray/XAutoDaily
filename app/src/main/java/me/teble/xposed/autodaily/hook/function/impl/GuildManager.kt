@@ -1,7 +1,7 @@
 package me.teble.xposed.autodaily.hook.function.impl
 
-import com.github.kyuubiran.ezxhelper.utils.argTypes
-import com.github.kyuubiran.ezxhelper.utils.method
+import me.teble.xposed.autodaily.hook.core.argTypes
+import me.teble.xposed.autodaily.hook.core.method
 import com.tencent.qqnt.kernelgpro.nativeinterface.GProGuild
 import com.tencent.qqnt.kernelgpro.nativeinterface.IGProGetGuildsInContactCallback
 import me.teble.xposed.autodaily.hook.base.hostClassLoader

@@ -38,3 +38,9 @@ target_link_libraries(xa_native
         dexkit_static
         z
         ${log-lib})
+
+option(XA_BUILD_ZYGISK "Build the Zygisk module injector" OFF)
+if(XA_BUILD_ZYGISK)
+    add_subdirectory(zygisk)
+endif()
+

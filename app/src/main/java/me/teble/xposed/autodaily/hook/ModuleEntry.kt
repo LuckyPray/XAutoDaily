@@ -7,28 +7,15 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.res.XModuleResources
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
-import com.github.kyuubiran.ezxhelper.init.EzXHelperInit
-import com.github.kyuubiran.ezxhelper.utils.emptyParam
-import com.github.kyuubiran.ezxhelper.utils.findMethod
-import com.github.kyuubiran.ezxhelper.utils.hookAfter
-import com.github.kyuubiran.ezxhelper.utils.hookBefore
-import de.robv.android.xposed.IXposedHookLoadPackage
-import de.robv.android.xposed.IXposedHookZygoteInit
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XC_MethodHook.MethodHookParam
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam
 import me.teble.xposed.autodaily.BuildConfig
 import me.teble.xposed.autodaily.R
 import me.teble.xposed.autodaily.config.BaseApplicationImpl
 import me.teble.xposed.autodaily.config.DataMigrationService
 import me.teble.xposed.autodaily.config.NewRuntime
-import me.teble.xposed.autodaily.config.PACKAGE_NAME_SELF
 import me.teble.xposed.autodaily.hook.base.BaseHook
 import me.teble.xposed.autodaily.hook.base.ProcUtil
 import me.teble.xposed.autodaily.hook.base.clearClassCache
@@ -45,10 +32,14 @@ import me.teble.xposed.autodaily.hook.base.injectClassLoader
 import me.teble.xposed.autodaily.hook.base.load
 import me.teble.xposed.autodaily.hook.base.moduleLoadInit
 import me.teble.xposed.autodaily.hook.base.modulePath
-import me.teble.xposed.autodaily.hook.base.moduleRes
 import me.teble.xposed.autodaily.hook.config.Config
 import me.teble.xposed.autodaily.hook.config.Config.confuseInfo
 import me.teble.xposed.autodaily.hook.config.Config.hooksVersion
+import me.teble.xposed.autodaily.hook.core.HookEngineManager
+import me.teble.xposed.autodaily.hook.core.emptyParam
+import me.teble.xposed.autodaily.hook.core.findMethod
+import me.teble.xposed.autodaily.hook.core.hookAfter
+import me.teble.xposed.autodaily.hook.core.hookBefore
 import me.teble.xposed.autodaily.hook.enums.QQTypeEnum
 import me.teble.xposed.autodaily.hook.inject.ServletPool
 import me.teble.xposed.autodaily.hook.proxy.ProxyManager
@@ -59,19 +50,14 @@ import me.teble.xposed.autodaily.utils.LogUtil
 import me.teble.xposed.autodaily.utils.TaskExecutor
 import me.teble.xposed.autodaily.utils.TaskExecutor.CORE_SERVICE_FLAG
 import me.teble.xposed.autodaily.utils.TaskExecutor.CORE_SERVICE_TOAST_FLAG
-import me.teble.xposed.autodaily.utils.field
-import me.teble.xposed.autodaily.utils.fieldValue
 import me.teble.xposed.autodaily.utils.getArtApexVersion
 import me.teble.xposed.autodaily.utils.getModulePath
 import me.teble.xposed.autodaily.utils.new
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.enums.StringMatchType
-import org.luckypray.dexkit.wrap.DexMethod
 import java.lang.reflect.Method
 
-class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
-
-//    private lateinit var subHookClasses: Set<String>
+object ModuleEntry {
 
     private val subHookClasses: Set<Class<out BaseHook>> = setOf(
         FromServiceMsgHook::class.java,
@@ -83,43 +69,28 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         BugHook::class.java,
         QZoneIntimateSpaceHook::class.java,
     )
-    private lateinit var mLoadPackageParam: LoadPackageParam
-    private lateinit var mStartupParam: IXposedHookZygoteInit.StartupParam
+
     private var dexIsInit = false
     private var baseApplicationOnCreateHookInstalled = false
 
-    override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
-        mStartupParam = startupParam
-        modulePath = startupParam.modulePath
-        moduleRes = XModuleResources.createInstance(modulePath, null)
-        EzXHelperInit.initZygote(startupParam)
-    }
-
-    override fun handleLoadPackage(loadPackageParam: LoadPackageParam) {
-        mLoadPackageParam = loadPackageParam
-        val packageName = loadPackageParam.packageName
-        when {
-            packageName == PACKAGE_NAME_SELF -> {
-                ModuleHook.hookSelf()
-            }
-
-            QQTypeEnum.contain(packageName) -> {
-                EzXHelperInit.initHandleLoadPackage(mLoadPackageParam)
-                EzXHelperInit.setLogTag("XALog")
-                EzXHelperInit.setToastTag("XALog")
-            }
+    fun handleLoadHost(
+        packageName: String,
+        processName: String,
+        classLoader: ClassLoader,
+        modPath: String,
+    ) {
+        if (!QQTypeEnum.contain(packageName)) {
+            return
         }
-
-        if (QQTypeEnum.contain(loadPackageParam.packageName)) {
-            hostPackageName = loadPackageParam.packageName
-            hostProcessName = loadPackageParam.processName
-            hostClassLoader = loadPackageParam.classLoader
-            TinkerStartupHook.initializeBeforeAppCreate(
-                loadPackageParam.classLoader,
-                loadPackageParam.packageName,
-                ::initializeAfterTinkerApplied,
-            )
-        }
+        modulePath = modPath
+        hostPackageName = packageName
+        hostProcessName = processName
+        hostClassLoader = classLoader
+        TinkerStartupHook.initializeBeforeAppCreate(
+            classLoader,
+            packageName,
+            ::initializeAfterTinkerApplied,
+        )
     }
 
     private fun initializeAfterTinkerApplied(runtimeClassLoader: ClassLoader) {
@@ -149,7 +120,6 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             clearClassCache()
         }
         hostClassLoader = classLoader
-        EzXHelperInit.setEzClassLoader(classLoader)
         if (changed) {
             Log.i("XALog", "Host class loader updated: $classLoader")
         }
@@ -158,18 +128,20 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
     private fun initializeHost(application: Application) {
         runCatching {
             hostApp = application
-            EzXHelperInit.initAppContext(application)
+            HookEngineManager.engine.onApplicationCreate()
             if (ProcUtil.isMain) {
                 injectClassLoader(hostClassLoader)
                 // MMKV
                 Config.init()
-                LogUtil.i("""
+                LogUtil.i(
+                    """
                     android version: ${Build.VERSION.RELEASE}(${Build.VERSION.SDK_INT})
                     art version: ${getArtApexVersion(hostApp)}
                     qq version: ${hostAppName}-$hostVersionName($hostVersionCode)
-                    module version: ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})
+                    module version: ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) [${HookEngineManager.engine.frameworkName}]
                     module path: ${getModulePath()}
-                """.trimIndent())
+                    """.trimIndent(),
+                )
                 LogUtil.d("init ActivityProxyManager")
                 ProxyManager.init
                 filterAndHook()
@@ -203,8 +175,9 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 val channelId = "me.teble.xposed.autodaily.XA_TOOLS_FOREST_NOTIFY_CHANNEL"
                 if (Build.VERSION.SDK_INT > Build.VERSION_CODES.O) {
                     val notificationChannel = NotificationChannel(
-                        channelId, "XAutoDaily",
-                        NotificationManager.IMPORTANCE_LOW
+                        channelId,
+                        "XAutoDaily",
+                        NotificationManager.IMPORTANCE_LOW,
                     ).apply {
                         enableLights(false)
                         enableVibration(false)
@@ -213,7 +186,7 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     notificationManager.createNotificationChannel(notificationChannel)
                     builder = NotificationCompat.Builder(
                         context,
-                        channelId
+                        channelId,
                     )
                 } else {
                     @Suppress("DEPRECATION")
@@ -252,7 +225,7 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         // dex相关
         LogUtil.d("doDexInit")
         doDexInit()
-        //初始化hook
+        // 初始化hook
         LogUtil.d("initHook")
         initHook(enabledHooks)
         moduleLoadInit = true
@@ -274,7 +247,7 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }
         // for NT QQ
         val cKernelInitTask = load("Lcom/tencent/mobileqq/startup/task/KernelInitTask;")!!
-        val method = cKernelInitTask.declaredMethods.first {
+        val method = cKernelInitTask.declaredMethods.firstOrNull {
             it.returnType == Void.TYPE &&
                 it.parameterTypes.size == 1 && it.parameterTypes[0] == Context::class.java
         } ?: throw NoSuchMethodException("KernelInitTask.run(Context)")

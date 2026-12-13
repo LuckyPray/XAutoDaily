@@ -1,6 +1,6 @@
 package me.teble.xposed.autodaily.hook.function.impl
 
-import com.github.kyuubiran.ezxhelper.utils.findMethod
+import me.teble.xposed.autodaily.hook.core.findMethod
 import me.teble.xposed.autodaily.hook.base.load
 import me.teble.xposed.autodaily.hook.function.base.BaseFunction
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil

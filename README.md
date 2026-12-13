@@ -14,10 +14,21 @@ XAutoDaily 是一个兼容QQ大部分版本(包括新版TIM)的开源签到 Xpos
 
 ## 使用方法
 
+### Xposed 模式（LSPosed 等框架）
+
 激活本模块后，在 QQ 客户端的设置中点击 "XAutoDaily 设置" 即可开关对应功能。
 
 - Android >= 7.0
 - QQ >= 8.0.0, TIM(新版全功能支持，旧版**可能**不兼容小程序签到)
+
+### Zygisk 模式（无需 Xposed 框架）
+
+- 系统要求：Android 13–17（API 33–37），`arm64-v8a` 架构
+- 环境要求：Magisk（需开启 Zygisk）、KernelSU（ZygiskNext / ReZygisk）或 APatch
+- 使用步骤：
+  1. 在 Root 管理器中刷入 `XAutoDaily-zygisk-<version>.zip`（或通过 `:app:packageZygiskModule` 构建）并按提示重启设备
+  2. 打开 QQ 或 TIM，在设置页面进入 "XAutoDaily" 配置界面
+- 注意：**切勿同时启用** Xposed 模式与 Zygisk 模式，以免重复注入导致冲突。
 
 ## 对于部分用户的特殊说明
 

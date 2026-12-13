@@ -76,12 +76,14 @@
     public static <fields>;
 }
 # Hook 混淆
--keep public class me.teble.xposed.autodaily.hook.MainHook
+-keep public class me.teble.xposed.autodaily.hook.MainHook { *; }
+-keep public class me.teble.xposed.autodaily.hook.ModuleEntry { *; }
+-keep class me.teble.xposed.autodaily.hook.base.ModuleInfo { *; }
+-keep class me.teble.xposed.autodaily.hook.loader.zygisk.ZygiskEntry { *; }
+-keep class me.teble.xposed.autodaily.hook.loader.zygisk.ZygiskHookBridge { *; }
+-keep class me.teble.xposed.autodaily.hook.loader.zygisk.ZygiskHookEngine { *; }
 -keep class me.teble.xposed.autodaily.utils.LogUtil {
     *;
-}
--keepclassmembers public class me.teble.xposed.autodaily.hook.MainHook {
-    <init>(android.content.Context);
 }
 -keep class * extends me.teble.xposed.autodaily.hook.base.BaseHook {
     <methods>;

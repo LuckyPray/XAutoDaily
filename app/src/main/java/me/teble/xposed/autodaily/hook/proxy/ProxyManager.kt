@@ -2,9 +2,10 @@ package me.teble.xposed.autodaily.hook.proxy
 
 import android.app.Instrumentation
 import android.os.Handler
-import de.robv.android.xposed.XposedBridge
+import android.util.Log
 import me.teble.xposed.autodaily.hook.base.load
 import me.teble.xposed.autodaily.hook.base.moduleClassLoader
+import me.teble.xposed.autodaily.hook.core.HookEngineManager
 import me.teble.xposed.autodaily.hook.proxy.activity.IActivityManagerHandler
 import me.teble.xposed.autodaily.hook.proxy.activity.MyHandler
 import me.teble.xposed.autodaily.hook.proxy.activity.MyInstrumentation
@@ -32,7 +33,9 @@ object ProxyManager {
         } catch (e: Exception) {
             ToastUtil.send("代理初始化失败")
             LogUtil.e(e)
-            XposedBridge.log("ProxyManager init fail" + e.stackTraceToString())
+            if (HookEngineManager.isInitialized) {
+                HookEngineManager.engine.log(Log.ERROR, "XALog", "ProxyManager init fail", e)
+            }
         }
     }
 

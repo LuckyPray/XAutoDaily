@@ -1,10 +1,11 @@
 package me.teble.xposed.autodaily.hook
 
 import android.content.Context
-import android.util.Log
 import dalvik.system.BaseDexClassLoader
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
+import me.teble.xposed.autodaily.hook.core.Unhook
+import me.teble.xposed.autodaily.hook.core.hookAfter
+import me.teble.xposed.autodaily.hook.core.hookAllConstructorsAfter
+import me.teble.xposed.autodaily.hook.core.hookBefore
 import me.teble.xposed.autodaily.utils.LogUtil
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -29,8 +30,8 @@ internal object TinkerStartupHook {
         val completed = AtomicBoolean(false)
         val callingThread = AtomicReference<Thread?>()
         val capturedClassLoader = AtomicReference<ClassLoader?>()
-        val attachHook = AtomicReference<XC_MethodHook.Unhook?>()
-        val constructorHooks = AtomicReference<Set<XC_MethodHook.Unhook>?>()
+        val attachHook = AtomicReference<Unhook?>()
+        val constructorHooks = AtomicReference<List<Unhook>?>()
 
         fun cleanup() {
             attachHook.getAndSet(null)?.unhook()
@@ -60,37 +61,28 @@ internal object TinkerStartupHook {
             val attachBaseContext =
                 proxyClass.getDeclaredMethod("attachBaseContext", Context::class.java)
 
-            attachHook.set(XposedBridge.hookMethod(attachBaseContext, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    callingThread.set(Thread.currentThread())
+            attachHook.set(attachBaseContext.hookBefore { param ->
+                callingThread.set(Thread.currentThread())
+            })
+            val attachAfterHook = attachBaseContext.hookAfter { param ->
+                complete(capturedClassLoader.get() ?: initialClassLoader)
+            }
+
+            val ctorUnhooks = BaseDexClassLoader::class.java.hookAllConstructorsAfter { param ->
+                if (callingThread.get() !== Thread.currentThread()) {
+                    return@hookAllConstructorsAfter
                 }
 
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    complete(capturedClassLoader.get() ?: initialClassLoader)
+                val classLoader = param.thisObject as ClassLoader
+                if (!isTinkerClassLoader(classLoader, hostPackageName)) {
+                    return@hookAllConstructorsAfter
                 }
-            }))
 
-            constructorHooks.set(
-                XposedBridge.hookAllConstructors(
-                    BaseDexClassLoader::class.java,
-                    object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            if (callingThread.get() !== Thread.currentThread()) {
-                                return
-                            }
-
-                            val classLoader = param.thisObject as ClassLoader
-                            if (!isTinkerClassLoader(classLoader, hostPackageName)) {
-                                return
-                            }
-
-                            if (capturedClassLoader.compareAndSet(null, classLoader)) {
-                                LogUtil.i("Captured Tinker class loader: $classLoader")
-                            }
-                        }
-                    },
-                ),
-            )
+                if (capturedClassLoader.compareAndSet(null, classLoader)) {
+                    LogUtil.i("Captured Tinker class loader: $classLoader")
+                }
+            }
+            constructorHooks.set(ctorUnhooks + attachAfterHook)
         } catch (e: ClassNotFoundException) {
             complete(initialClassLoader)
         } catch (e: NoSuchMethodException) {

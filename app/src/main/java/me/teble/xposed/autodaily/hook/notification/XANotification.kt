@@ -9,7 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import com.github.kyuubiran.ezxhelper.utils.loadClass
+import me.teble.xposed.autodaily.hook.core.loadClass
 import me.teble.xposed.autodaily.R
 import me.teble.xposed.autodaily.config.SplashActivity
 import me.teble.xposed.autodaily.hook.base.hostContext

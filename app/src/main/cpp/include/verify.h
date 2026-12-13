@@ -24,27 +24,81 @@ bool string2int(const std::string &str, int &value) {
 }
 
 std::string getModulePath(JNIEnv *env) {
-    jclass cMainHook = env->FindClass("me/teble/xposed/autodaily/hook/MainHook");
+    if (jclass cModuleInfo = env->FindClass("me/teble/xposed/autodaily/hook/base/ModuleInfo")) {
+        jfieldID fModulePath = env->GetStaticFieldID(cModuleInfo, "modulePath", "Ljava/lang/String;");
+        if (fModulePath != nullptr) {
+            auto jModulePath = (jstring) env->GetStaticObjectField(cModuleInfo, fModulePath);
+            if (jModulePath != nullptr) {
+                const char *cStr = env->GetStringUTFChars(jModulePath, nullptr);
+                if (cStr != nullptr) {
+                    std::string directPath(cStr);
+                    env->ReleaseStringUTFChars(jModulePath, cStr);
+                    env->DeleteLocalRef(jModulePath);
+                    env->DeleteLocalRef(cModuleInfo);
+                    if (!directPath.empty()) {
+                        LOGD("module path (ModuleInfo) -> %s", directPath.c_str());
+                        return directPath;
+                    }
+                } else {
+                    env->DeleteLocalRef(jModulePath);
+                }
+            }
+        }
+        env->DeleteLocalRef(cModuleInfo);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+
+    jclass cEntry = env->FindClass("me/teble/xposed/autodaily/hook/ModuleEntry");
+    if (cEntry == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return {};
+    }
     jclass cClass = env->FindClass("java/lang/Class");
     jmethodID mGetClassLoader = env->GetMethodID(cClass, "getClassLoader",
                                                  "()Ljava/lang/ClassLoader;");
-    jobject classloader = env->CallObjectMethod(cMainHook, mGetClassLoader);
+    jobject classloader = env->CallObjectMethod(cEntry, mGetClassLoader);
+    env->DeleteLocalRef(cEntry);
+    env->DeleteLocalRef(cClass);
+    if (classloader == nullptr || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return {};
+    }
     jclass cClassloader = env->FindClass("java/lang/ClassLoader");
     jmethodID mGetResource = env->GetMethodID(cClassloader, "findResource",
                                               "(Ljava/lang/String;)Ljava/net/URL;");
     jstring manifestPath = env->NewStringUTF("AndroidManifest.xml");
     jobject url = env->CallObjectMethod(classloader, mGetResource, manifestPath);
+    env->DeleteLocalRef(manifestPath);
+    env->DeleteLocalRef(classloader);
+    env->DeleteLocalRef(cClassloader);
+    if (url == nullptr || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return {};
+    }
     jclass cURL = env->FindClass("java/net/URL");
     jmethodID mGetPath = env->GetMethodID(cURL, "getPath", "()Ljava/lang/String;");
     auto file = (jstring) env->CallObjectMethod(url, mGetPath);
+    env->DeleteLocalRef(url);
+    env->DeleteLocalRef(cURL);
+    if (file == nullptr || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return {};
+    }
     const char *cStr = env->GetStringUTFChars(file, nullptr);
+    if (cStr == nullptr) {
+        env->DeleteLocalRef(file);
+        return {};
+    }
     std::string filePathStr(cStr);
-    if (filePathStr.empty()) {
+    env->ReleaseStringUTFChars(file, cStr);
+    env->DeleteLocalRef(file);
+    if (filePathStr.size() <= 26) {
         return {};
     }
     std::string s = filePathStr.substr(5, filePathStr.size() - 26);
     LOGD("module path -> %s", s.c_str());
-    env->ReleaseStringUTFChars(file, cStr);
     return s;
 }
 

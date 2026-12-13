@@ -9,12 +9,13 @@ import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Build
-import me.teble.xposed.autodaily.hook.MainHook
+import me.teble.xposed.autodaily.hook.ModuleEntry
 import me.teble.xposed.autodaily.hook.base.moduleClassLoader
 import me.teble.xposed.autodaily.hook.base.modulePath
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.zip.ZipFile
 
 @Suppress("DEPRECATION")
 fun getAppVersionCode(context: Context, packageName: String): Long {
@@ -32,7 +33,7 @@ fun getAppVersionCode(context: Context, packageName: String): Long {
 fun getAppVersionName(context: Context, packageName: String): String {
     runCatching {
         val pi = context.packageManager.getPackageInfo(packageName, 0)
-        return pi.versionName
+        return pi.versionName ?: "unknown"
     }.onFailure { LogUtil.e(it) }
     return "unknown"
 }
@@ -56,15 +57,26 @@ fun getAppIcon(context: Context, packageName: String): Bitmap? {
 
 fun getTextFromAssets(classLoader: ClassLoader, fileName: String): String {
     runCatching {
-        classLoader.getResourceAsStream("assets/$fileName").use { stream ->
-            val bis = BufferedInputStream(stream)
-            val bos = ByteArrayOutputStream()
-            val buffer = ByteArray(1024)
-            var len: Int
-            while (bis.read(buffer).also { len = it } != -1) {
-                bos.write(buffer, 0, len)
+        val stream = classLoader.getResourceAsStream("assets/$fileName")
+        if (stream != null) {
+            stream.use { s ->
+                val bis = BufferedInputStream(s)
+                val bos = ByteArrayOutputStream()
+                val buffer = ByteArray(1024)
+                var len: Int
+                while (bis.read(buffer).also { len = it } != -1) {
+                    bos.write(buffer, 0, len)
+                }
+                return String(bos.toByteArray(), StandardCharsets.UTF_8)
             }
-            return String(bos.toByteArray(), StandardCharsets.UTF_8)
+        }
+        if (modulePath.isNotEmpty()) {
+            ZipFile(modulePath).use { zip ->
+                val entry = zip.getEntry("assets/$fileName") ?: return ""
+                zip.getInputStream(entry).use { s ->
+                    return String(s.readBytes(), StandardCharsets.UTF_8)
+                }
+            }
         }
     }.onFailure { LogUtil.e(it) }
     return ""
@@ -125,10 +137,16 @@ fun getArtApexVersion(context: Context): Long {
 }
 
 fun getModulePath(): String {
+    if (modulePath.isNotEmpty()) {
+        return modulePath
+    }
     runCatching {
-        return MainHook::class.java.classLoader!!
-            .invoke("findResource", "AndroidManifest.xml")!!
-            .invoke("getPath") as String
+        val path = ModuleEntry::class.java.classLoader
+            ?.invoke("findResource", "AndroidManifest.xml")
+            ?.invoke("getPath") as? String
+        if (!path.isNullOrEmpty()) {
+            return path
+        }
     }
     return modulePath
 }

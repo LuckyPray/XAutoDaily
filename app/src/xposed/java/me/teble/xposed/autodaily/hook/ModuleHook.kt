@@ -1,8 +1,8 @@
 package me.teble.xposed.autodaily.hook
 
-import com.github.kyuubiran.ezxhelper.utils.findMethod
-import com.github.kyuubiran.ezxhelper.utils.hookAfter
 import me.teble.xposed.autodaily.activity.common.MainActivity
+import me.teble.xposed.autodaily.hook.core.findMethod
+import me.teble.xposed.autodaily.hook.core.hookAfter
 
 object ModuleHook {
 
@@ -11,6 +11,4 @@ object ModuleHook {
             it.result = true
         }
     }
-
-
 }

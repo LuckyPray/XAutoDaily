@@ -1,8 +1,8 @@
 package me.teble.xposed.autodaily.hook.function.impl
 
 import cn.hutool.core.lang.reflect.MethodHandleUtil
-import com.github.kyuubiran.ezxhelper.utils.isPublic
-import com.github.kyuubiran.ezxhelper.utils.paramCount
+import me.teble.xposed.autodaily.hook.core.isPublic
+import me.teble.xposed.autodaily.hook.core.paramCount
 import com.tencent.qphone.base.remote.FromServiceMsg
 import com.tencent.qphone.base.remote.ToServiceMsg
 import me.teble.xposed.autodaily.hook.base.hostVersionName

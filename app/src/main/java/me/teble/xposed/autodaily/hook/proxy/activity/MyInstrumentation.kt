@@ -14,7 +14,6 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.annotation.RequiresApi
 import me.teble.xposed.autodaily.BuildConfig
-import me.teble.xposed.autodaily.hook.MainHook
 import me.teble.xposed.autodaily.hook.base.moduleClassLoader
 
 class MyInstrumentation(private val mBase: Instrumentation) : Instrumentation() {
@@ -247,7 +246,7 @@ class MyInstrumentation(private val mBase: Instrumentation) : Instrumentation() 
         if (icicle != null) {
             val clzName = activity!!.javaClass.name
             if (clzName.startsWith(BuildConfig.APPLICATION_ID)) {
-                icicle.classLoader = MainHook::class.java.classLoader
+                icicle.classLoader = moduleClassLoader
             }
         }
         injectRes(activity!!.resources)

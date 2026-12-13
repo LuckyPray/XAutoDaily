@@ -43,19 +43,6 @@
             android:exported="true"
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
-
-        <meta-data
-            android:name="xposedmodule"
-            android:value="true"/>
-        <meta-data
-            android:name="xposeddescription"
-            android:value="依赖于QQ执行的全自动签到插件"/>
-        <meta-data
-            android:name="xposedminversion"
-            android:value="54"/>
-        <meta-data
-            android:name="xposedscope"
-            android:resource="@array/xposedscope"/>
     </application>
 
 </manifest>
