@@ -1,0 +1,88 @@
+# XAutoDaily 额外任务配置（明文，无需加密）
+# 由 ConfigUtil.loadExtraConf 加载并合并到 loadSaveConf() 返回的任务列表中。
+# 合并时按任务 id 去重：若官方远程配置已包含同 id 任务，则此处的任务会被自动跳过，
+# 待官方配置上线后无缝切换、避免重复执行。
+#
+# 【福利中心签到】
+# 目标页面：QQ会员 → 生活福利 → 福利签到（Kuikly 小程序 vas_qqvip_root_page），奖励为成长值。
+# 该签到不是普通 HTTP 接口，而是 QQ 的 OIDB 私有协议。抓包实测（QQ 9.3.90 手动签到）为：
+#   OidbSvcTrpcTcp.0x9e9a_0 -> 00000022 089abd02 1000 1800 2204 08011000 320e "android 9.3.90"
+# 即 OIDB 命令 0x9e9a(=40602)、serviceType 0、请求体 protobuf {1:1, 2:0}、客户端版本自动填充。
+# 因此本任务 type 为 func，由 WelfareManager 通过 SSO 直接发包（与群签到 0xeb7 同一套机制）。
+# 若后续协议有变，可直接在模块中编辑下列环境变量调整命令号/请求体，无需重新打包。
+# 一旦官方远程配置更新包含同 id 任务，本任务会自动让位。
+- id: 福利中心
+  type: func
+  preTasks: []
+  tasks:
+    - id: 福利中心签到
+      desc: QQ会员·福利中心每日签到(OIDB 0x9e9a)，领取成长值。命令号与请求体字段可在本任务环境变量中调整
+      cron: 0 $minute $hour * * *
+      relay:
+      rear:
+      envs:
+        - name: hour
+          type: num
+          limit: 23
+          default: 8
+          desc: 自定义签到时间-小时(默认 8 点)
+        - name: minute
+          type: num
+          limit: 59
+          default: 0
+          desc: 自定义签到时间-分钟(默认 0 分)
+        - name: wc_svc
+          type: string
+          limit: 0
+          default: OidbSvcTrpcTcp
+          desc: SSO 命令前缀，抓包实测默认 OidbSvcTrpcTcp；也可改回 OidbSvc
+        - name: wc_cmd
+          type: string
+          limit: 0
+          default: '9e9a'
+          desc: OIDB 命令号(十六进制)，默认 9e9a(即 40602)
+        - name: wc_sub
+          type: string
+          limit: 0
+          default: '0'
+          desc: OIDB serviceType(子命令号)，默认 0
+        - name: wc_op
+          type: string
+          limit: 0
+          default: '1'
+          desc: 请求体字段1(varint)，抓包实测签到为 1
+        - name: wc_f2
+          type: string
+          limit: 0
+          default: '0'
+          desc: 请求体字段2(varint)，默认 0；仅在 wc_body_hex 为 - 时生效
+        - name: wc_body_hex
+          type: string
+          limit: 0
+          default: '-'
+          desc: 原始请求体hex(如 08011000)，设为 - 表示按 f1/f2 自动生成；协议有变时抓包填入即可
+        - name: wc_timeout
+          type: string
+          limit: 0
+          default: '10'
+          desc: 等待服务端回包秒数
+        - name: wc_timeout_ok
+          type: string
+          limit: 0
+          default: '1'
+          desc: 无回包是否视为已签到：1=是(默认，重复签到服务端不回包)，0=否
+      conditions:
+      repeat: 1
+      delay: 2
+      reqUrl: xa://WelfareManager/signIn?prefix=${wc_svc}$&cmd=${wc_cmd}$&sub=${wc_sub}$&body=${wc_body_hex}$&f1=${wc_op}$&f2=${wc_f2}$&timeout=${wc_timeout}$&timeoutOk=${wc_timeout_ok}$
+      reqMethod: ''
+      reqHeaders:
+      reqData:
+      domain:
+      callback:
+        dataRegex:
+        extracts:
+        assert:
+        sucMsg:
+        errMsg:
+        replaces: []

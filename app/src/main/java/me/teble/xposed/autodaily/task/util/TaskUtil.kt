@@ -226,26 +226,29 @@ object TaskUtil {
         }
         extracts?.forEach {
             LogUtil.d("开始提取变量 -> ${it.toJsonString()}")
+            // 支持 match 引用环境变量(如 ${wc_code_path}$)，便于不修改代码即可适配不同响应结构
+            val match = format(it.match, env)
             var res: Any
-            if (it.match.startsWith("$")) {
+            if (match.startsWith("$")) {
                 try {
-                    res = jsonNode!!.read<JsonElement>(it.match) ?: ""
+                    // 响应非 JSON（如网关 404 HTML 页）时 jsonNode 为 null，按提取失败处理而不是 NPE
+                    res = jsonNode?.read<JsonElement>(match) ?: ""
                     // fix JsonString.toString to be quote
                     when {
                         res is JsonPrimitive && res.isString -> res = res.content
                         res is JsonArray -> res = res.map { (it as JsonPrimitive).content }
                     }
                     LogUtil.d(
-                        "JsonPath从 body 提取变量: ${it.match}, ${it.key} = ${res.toJsonString()}"
+                        "JsonPath从 body 提取变量: $match, ${it.key} = ${res.toJsonString()}"
                     )
                 } catch (e: Exception) {
                     LogUtil.e(e)
                     throw e
                 }
             } else {
-                res = ReUtil.getGroup1(it.match, if (it.from == "headers") headersText else data)
+                res = ReUtil.getGroup1(match, if (it.from == "headers") headersText else data)
                     ?: ""
-                LogUtil.d("正则从 ${it.from} 提取变量: ${it.match}, ${it.key} = $res")
+                LogUtil.d("正则从 ${it.from} 提取变量: $match, ${it.key} = $res")
             }
             env["this"] = res
             if (res is List<*>) {

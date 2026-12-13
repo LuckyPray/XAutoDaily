@@ -16,6 +16,7 @@ import me.teble.xposed.autodaily.hook.function.impl.QZIntimateSpaceManager
 import me.teble.xposed.autodaily.hook.function.impl.SendMessageManager
 import me.teble.xposed.autodaily.hook.function.impl.TicketManager
 import me.teble.xposed.autodaily.hook.function.impl.TroopManager
+import me.teble.xposed.autodaily.hook.function.impl.WelfareManager
 import me.teble.xposed.autodaily.hook.function.impl.YunDongStepsManager
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import net.bytebuddy.ByteBuddy
@@ -41,6 +42,7 @@ object FunctionPool {
         PublicAccountManager::class.java,
         YunDongStepsManager::class.java,
         QZIntimateSpaceManager::class.java,
+        WelfareManager::class.java,
     )
 
     private val functionMap = HashMap<Class<out BaseFunction>, BaseFunction>().let {
@@ -100,4 +102,6 @@ object FunctionPool {
     val yunDongStepsManager by lazy { getFunction(YunDongStepsManager::class.java) }
 
     val qzIntimateSpaceManager by lazy { getFunction(QZIntimateSpaceManager::class.java) }
+
+    val welfareManager by lazy { getFunction(WelfareManager::class.java) }
 }

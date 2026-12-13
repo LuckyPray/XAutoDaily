@@ -78,16 +78,19 @@ object HttpTaskReqUtil : ITaskReqUtil {
                 }
                 LogUtil.d("cookie 构造完毕: $cookie(${cookie?.length})")
                 LogUtil.d("开始format data -> ${task.reqData}")
+                // 支持 reqMethod 引用环境变量(如 ${wc_method}$)，便于不修改代码即可切换请求方法
+                val method = EnvFormatUtil.format(task.reqMethod, task.domain, env)
+                    .ifBlank { task.reqMethod }.uppercase()
                 val bodyList = task.reqData?.let {
                     EnvFormatUtil.formatList(it, task.domain, env)
-                }
+                }?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }
                 LogUtil.d("body -> $bodyList")
                 bodyList?.forEach {
-                    val request = TaskRequest(url, task.reqMethod.uppercase(), headers, cookie, it)
+                    val request = TaskRequest(url, method, headers, cookie, it)
                     add(request)
                 } ?: let {
                     val request =
-                        TaskRequest(url, task.reqMethod.uppercase(), headers, cookie, null)
+                        TaskRequest(url, method, headers, cookie, null)
                     add(request)
                 }
                 env.remove("req_url")
