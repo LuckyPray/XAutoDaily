@@ -110,6 +110,19 @@
 }
 # Hook 混淆
 -keep public class me.teble.xposed.autodaily.hook.MainHook
+-keep public class me.teble.xposed.autodaily.hook.ModuleEntry
+-keepclassmembers class me.teble.xposed.autodaily.hook.base.ModuleInfo {
+    public static java.lang.String modulePath;
+}
+-keep public class me.teble.xposed.autodaily.hook.loader.zygisk.ZygiskEntry {
+    *;
+}
+-keep public class me.teble.xposed.autodaily.hook.loader.zygisk.ZygiskHookBridge {
+    *;
+}
+-keep public class me.teble.xposed.autodaily.hook.loader.zygisk.ZygiskHookEngine {
+    *;
+}
 -keep class me.teble.xposed.autodaily.utils.LogUtil {
     *;
 }

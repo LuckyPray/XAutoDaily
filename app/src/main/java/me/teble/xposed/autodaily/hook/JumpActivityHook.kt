@@ -2,12 +2,12 @@ package me.teble.xposed.autodaily.hook
 
 import android.app.Activity
 import android.content.Intent
-import com.github.kyuubiran.ezxhelper.utils.findMethod
-import com.github.kyuubiran.ezxhelper.utils.hookAfter
 import me.teble.xposed.autodaily.activity.module.ModuleActivity
 import me.teble.xposed.autodaily.config.JUMP_ACTIVITY
 import me.teble.xposed.autodaily.hook.annotation.MethodHook
 import me.teble.xposed.autodaily.hook.base.BaseHook
+import me.teble.xposed.autodaily.hook.core.findMethod
+import me.teble.xposed.autodaily.hook.core.hookAfter
 import me.teble.xposed.autodaily.utils.LogUtil
 
 class JumpActivityHook : BaseHook() {

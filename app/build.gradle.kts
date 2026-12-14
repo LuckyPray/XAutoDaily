@@ -3,18 +3,26 @@
 import com.android.build.api.artifact.ArtifactTransformationRequest
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.variant.BuiltArtifact
+import com.android.build.gradle.tasks.PackageApplication
 import com.cmgapps.license.AndroidLicensesTask
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import org.gradle.internal.os.OperatingSystem
 import org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
 import java.nio.file.Paths
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import java.util.Properties
+import java.util.regex.Pattern
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 fun findInPath(executable: String): String? {
     val pathEnv = System.getenv("PATH")
@@ -43,7 +51,7 @@ val appVerCode: Int by lazy {
     versionCode.toInt()
 }
 val buildNum: String get() = SimpleDateFormat("MMddHH", Locale.ENGLISH).format(Date())
-val appVerName: String = "3.0.37"
+val appVerName: String = "3.1.0-rc10"
 val updateLog = """
 【功能】
 - 修复 a16+ 插件加载失败的问题
@@ -91,8 +99,6 @@ android {
 
         externalNativeBuild {
             cmake {
-                targets("xa_native")
-                abiFilters("armeabi-v7a", "arm64-v8a")
                 arguments("-DANDROID_STL=c++_static")
                 val flags = arrayOf(
                     "-Wall",
@@ -110,6 +116,31 @@ android {
                 findInPath("ccache")?.let {
                     println("Using ccache $it")
                     arguments += "-DANDROID_CCACHE=$it"
+                }
+            }
+        }
+    }
+
+    flavorDimensions += "loader"
+    productFlavors {
+        create("xposed") {
+            dimension = "loader"
+            isDefault = true
+            externalNativeBuild {
+                cmake {
+                    targets("xa_native")
+                    abiFilters("armeabi-v7a", "arm64-v8a")
+                    arguments += "-DXA_BUILD_ZYGISK=OFF"
+                }
+            }
+        }
+        create("zygisk") {
+            dimension = "loader"
+            externalNativeBuild {
+                cmake {
+                    targets("xa_native", "xazygisk")
+                    abiFilters("arm64-v8a")
+                    arguments += "-DXA_BUILD_ZYGISK=ON"
                 }
             }
         }
@@ -221,7 +252,7 @@ android {
         resources {
             excludes += arrayOf("**")
         }
-        jniLibs.excludes += arrayOf("lib/**/liblog.so", "lib/**/libz.so")
+        jniLibs.excludes += arrayOf("lib/**/liblog.so", "lib/**/libz.so", "**/libxazygisk.so")
     }
 }
 
@@ -306,7 +337,7 @@ abstract class CopyApksTask : DefaultTask() {
 }
 
 androidComponents.onVariants { variant ->
-    if (variant.name != "release") return@onVariants
+    if (variant.name != "xposedRelease") return@onVariants
     val updateArtifact = project.tasks.register<CopyApksTask>(
         "copy${
             variant.name.replaceFirstChar {
@@ -322,7 +353,7 @@ androidComponents.onVariants { variant ->
     updateArtifact.configure {
         this.transformationRequest.set(transformationRequest)
         transformer.set { builtArtifact ->
-            File(projectDir, "${variant.name}/XAutoDaily_${builtArtifact.versionName}.apk")
+            File(projectDir, "release/XAutoDaily_${builtArtifact.versionName}.apk")
         }
     }
     // update version.json
@@ -365,6 +396,163 @@ androidComponents.onVariants { variant ->
     }
 }
 
+fun sha256Hex(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buf = ByteArray(8192)
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            digest.update(buf, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+fun findZygiskSo(buildDir: File, buildType: String): File {
+    val capitalizedType = buildType.replaceFirstChar { it.uppercaseChar() }
+    val candidates = listOf(
+        File(buildDir, "intermediates/cmake/zygisk$capitalizedType/obj/arm64-v8a/libxazygisk.so"),
+        File(buildDir, "intermediates/cmake/zygisk$buildType/obj/arm64-v8a/libxazygisk.so"),
+    )
+    candidates.firstOrNull { it.isFile }?.let { return it }
+
+    val cxxDir = File(buildDir, "intermediates/cxx")
+    if (cxxDir.isDirectory) {
+        val typeFilter = if (buildType.equals("debug", ignoreCase = true)) "Debug" else "Rel"
+        val found = cxxDir.walkTopDown()
+            .filter {
+                it.isFile &&
+                    it.name == "libxazygisk.so" &&
+                    it.parentFile?.name == "arm64-v8a" &&
+                    it.absolutePath.contains("obj")
+            }
+            .sortedByDescending { it.lastModified() }
+            .toList()
+        found.firstOrNull { it.absolutePath.contains(typeFilter, ignoreCase = true) }?.let { return it }
+        found.firstOrNull()?.let { return it }
+    }
+    error("libxazygisk.so not found for buildType=$buildType under ${buildDir.absolutePath}")
+}
+
+val osName = System.getProperty("os.name").lowercase(Locale.ENGLISH)
+val executableSuffix = if (osName.contains("win")) ".exe" else ""
+val ndkHost = when {
+    osName.contains("win") -> "windows-x86_64"
+    osName.contains("mac") -> "darwin-x86_64"
+    else -> "linux-x86_64"
+}
+
+androidComponents.onVariants(androidComponents.selector().withFlavor("loader" to "zygisk")) { variant ->
+    val capitalized = variant.name.replaceFirstChar { it.uppercaseChar() }
+    val buildType = checkNotNull(variant.buildType)
+    val typeName = buildType.replaceFirstChar { it.uppercaseChar() }
+    variant.packaging.dex.useLegacyPackaging.set(false)
+    variant.androidResources.noCompress.add("")
+
+    val payloadDirectory = layout.buildDirectory.dir("intermediates/zygiskPayload/$buildType")
+    afterEvaluate {
+        tasks.named<PackageApplication>("package$capitalized") {
+            outputDirectory.set(payloadDirectory)
+            ideModelOutputFile.set(payloadDirectory.map { it.file("output-metadata.json") })
+        }
+    }
+
+    val stagedDirProvider = layout.buildDirectory.dir("zygisk-module-${variant.name}")
+    val suffix = if (buildType == "release") "" else "-$buildType"
+    val moduleZipProvider = layout.buildDirectory.file("outputs/zygisk/$buildType/XAutoDaily-zygisk-$appVerName$suffix.zip")
+
+    val prepareTask = tasks.register("prepareZygiskModule$typeName") {
+        group = "zygisk"
+        dependsOn("externalNativeBuild$capitalized", "package$capitalized")
+        inputs.dir(layout.projectDirectory.dir("src/main/zygisk-template"))
+        inputs.dir(payloadDirectory)
+        outputs.dir(stagedDirProvider)
+        doLast {
+            val outDir = stagedDirProvider.get().asFile
+            delete(outDir)
+            copy {
+                from(layout.projectDirectory.dir("src/main/zygisk-template"))
+                into(outDir)
+            }
+            outDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                if (f.extension == "sh" || f.name == "module.prop" || f.name == "update-binary" || f.name == "updater-script") {
+                    f.writeText(f.readText(StandardCharsets.UTF_8).replace("\r\n", "\n"), StandardCharsets.UTF_8)
+                }
+            }
+            val propFile = File(outDir, "module.prop")
+            propFile.writeText(
+                propFile.readText(StandardCharsets.UTF_8)
+                    .replace("@VERSION@", appVerName)
+                    .replace("@VERSION_CODE@", appVerCode.toString()),
+                StandardCharsets.UTF_8,
+            )
+
+            val activeNdkVersion = project.android.ndkVersion
+            val llvmStrip = File(
+                project.android.sdkDirectory,
+                "ndk/$activeNdkVersion/toolchains/llvm/prebuilt/$ndkHost/bin/llvm-strip$executableSuffix",
+            )
+            check(llvmStrip.isFile) { "llvm-strip not found at ${llvmStrip.absolutePath}" }
+            val rawSo = findZygiskSo(layout.buildDirectory.asFile.get(), buildType)
+            val strippedSo = File(outDir, "zygisk/arm64-v8a.so").apply { parentFile.mkdirs() }
+            providers.exec {
+                commandLine(llvmStrip.absolutePath, "-o", strippedSo.absolutePath, rawSo.absolutePath)
+            }.result.get().assertNormalExitValue()
+
+            val binaryIso = strippedSo.readBytes().toString(StandardCharsets.ISO_8859_1)
+            val identityMatcher = Pattern.compile("XA_INJECTOR_ID_V1=[0-9a-f]{64}").matcher(binaryIso)
+            check(identityMatcher.find()) { "Injector has no embedded XA_INJECTOR_ID_V1 identity" }
+            val identityValue = identityMatcher.group()
+            check(!identityMatcher.find()) { "Injector has multiple XA_INJECTOR_ID_V1 identities" }
+            logger.lifecycle("Zygisk injector: {}", identityValue)
+
+            val payloadApk = payloadDirectory.get().asFile.walkTopDown()
+                .firstOrNull { it.isFile && it.extension == "apk" }
+                ?: error("Zygisk payload APK missing under ${payloadDirectory.get().asFile.absolutePath}")
+            payloadApk.copyTo(File(outDir, "main.apk"), overwrite = true)
+
+            File(outDir, "payload.sha256").writeText(sha256Hex(payloadApk), StandardCharsets.US_ASCII)
+            File(outDir, "injector.sha256").writeText(sha256Hex(strippedSo), StandardCharsets.US_ASCII)
+        }
+    }
+
+    val packageTask = tasks.register("packageZygiskModule$typeName") {
+        group = "zygisk"
+        description = "Package the $buildType Zygisk module ZIP"
+        dependsOn(prepareTask)
+        inputs.dir(stagedDirProvider)
+        outputs.file(moduleZipProvider)
+        doLast {
+            val outDir = stagedDirProvider.get().asFile
+            val outZip = moduleZipProvider.get().asFile
+            outZip.parentFile.mkdirs()
+            val files = outDir.walkTopDown().filter { it.isFile }.sortedBy {
+                it.relativeTo(outDir).invariantSeparatorsPath
+            }.toList()
+            ZipOutputStream(FileOutputStream(outZip).buffered()).use { zos ->
+                zos.setLevel(Deflater.BEST_COMPRESSION)
+                files.forEach { file ->
+                    val entryName = file.relativeTo(outDir).invariantSeparatorsPath
+                    val entry = ZipEntry(entryName).apply { time = 0L }
+                    zos.putNextEntry(entry)
+                    file.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+        }
+    }
+
+    tasks.matching { it.name == "assemble$capitalized" }.configureEach {
+        dependsOn(packageTask)
+    }
+}
+
+tasks.register("packageZygiskModule") {
+    group = "zygisk"
+    dependsOn("packageZygiskModuleRelease")
+}
+
 configurations.all {
     exclude("org.jetbrains.kotlin", "kotlin-stdlib-jdk7")
     exclude("org.jetbrains.kotlin", "kotlin-stdlib-jdk8")
@@ -379,8 +567,9 @@ dependencies {
     implementation(libs.androidx.multidex)
     implementation(libs.hiddenapibypass)
 
-    compileOnly(libs.api)
-    implementation(libs.ezxhelper)
+    add("xposedCompileOnly", libs.api)
+    add("zygiskImplementation", libs.dexmaker)
+    implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.collections.immutable)
     implementation(libs.protobuf.kotlin.lite)
     compileOnly(libs.protoc)
@@ -423,18 +612,20 @@ dependencies {
     implementation(libs.provider)
 
     implementation(libs.androidx.navigation.compose)
+    testImplementation(libs.junit)
 }
 
-val adbExecutable: String = androidComponents.sdkComponents.adb.get().asFile.absolutePath
-
+val adbExecutableProvider = androidComponents.sdkComponents.adb
 
 fun killApp(name: String) {
+    val adbExecutable = adbExecutableProvider.get().asFile.absolutePath
     providers.exec {
         commandLine(adbExecutable, "shell", "am", "force-stop", name)
     }.standardOutput.asText.get().isNotEmpty()
 }
 
 fun startApp(name: String) {
+    val adbExecutable = adbExecutableProvider.get().asFile.absolutePath
     providers.exec {
         commandLine(
             adbExecutable, "shell", "am", "start",
@@ -460,34 +651,41 @@ val restartTim = tasks.register("restartTim") {
     }
 }
 
-val optimizeReleaseRes = tasks.register("optimizeReleaseRes") {
-    doLast {
-        val aapt2 = Paths.get(
-            project.android.sdkDirectory.path,
-            "build-tools", project.android.buildToolsVersion, "aapt2"
-        )
-        val zip = Paths.get(
-            project.layout.buildDirectory.asFile.get().path, "intermediates",
-            "optimized_processed_res", "release", "resources-release-optimize.ap_"
-        )
-        val optimized = File("${zip}.opt")
-        val cmd = providers.exec {
-            commandLine(aapt2, "optimize", "--collapse-resource-names", "-o", optimized, zip)
-            isIgnoreExitValue = true
-        }
-        if (cmd.result.get().exitValue == 0) {
-            delete(zip)
-            optimized.renameTo(zip.toFile())
+fun registerOptimizeReleaseResTask(variantName: String): TaskProvider<Task> {
+    val capitalizedVariant = variantName.replaceFirstChar { it.uppercaseChar() }
+    return tasks.register("optimize${capitalizedVariant}Res") {
+        doLast {
+            val aapt2 = Paths.get(
+                project.android.sdkDirectory.path,
+                "build-tools", project.android.buildToolsVersion, "aapt2"
+            )
+            val zip = Paths.get(
+                project.layout.buildDirectory.asFile.get().path, "intermediates",
+                "optimized_processed_res", variantName, "resources-${variantName}-optimize.ap_"
+            )
+            if (zip.toFile().isFile) {
+                val optimized = File("${zip}.opt")
+                val cmd = providers.exec {
+                    commandLine(aapt2, "optimize", "--collapse-resource-names", "-o", optimized, zip)
+                    isIgnoreExitValue = true
+                }
+                if (cmd.result.get().exitValue == 0) {
+                    delete(zip)
+                    optimized.renameTo(zip.toFile())
+                }
+            }
         }
     }
 }
+
+val optimizeXposedReleaseRes = registerOptimizeReleaseResTask("xposedRelease")
+val optimizeZygiskReleaseRes = registerOptimizeReleaseResTask("zygiskRelease")
+
 tasks.whenTaskAdded {
     when (name) {
-        "optimizeReleaseResources" -> {
-            finalizedBy(optimizeReleaseRes)
-        }
-
-        "installDebug" -> {
+        "optimizeXposedReleaseResources" -> finalizedBy(optimizeXposedReleaseRes)
+        "optimizeZygiskReleaseResources" -> finalizedBy(optimizeZygiskReleaseRes)
+        "installXposedDebug" -> {
             // 不知道怎么判断，先这样写
 //            finalizedBy(restartTim)
             finalizedBy(restartQQ)

@@ -11,9 +11,6 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import androidx.compose.foundation.ExperimentalFoundationApi
-import com.github.kyuubiran.ezxhelper.utils.Hooker
-import com.github.kyuubiran.ezxhelper.utils.findMethod
-import com.github.kyuubiran.ezxhelper.utils.hookAfter
 import me.teble.xposed.autodaily.BuildConfig
 import me.teble.xposed.autodaily.R
 import me.teble.xposed.autodaily.activity.module.ModuleActivity
@@ -27,6 +24,9 @@ import me.teble.xposed.autodaily.hook.base.ProcUtil
 import me.teble.xposed.autodaily.hook.base.hostClassLoader
 import me.teble.xposed.autodaily.hook.base.hostPackageName
 import me.teble.xposed.autodaily.hook.base.load
+import me.teble.xposed.autodaily.hook.core.Hooker
+import me.teble.xposed.autodaily.hook.core.findMethod
+import me.teble.xposed.autodaily.hook.core.hookAfter
 import me.teble.xposed.autodaily.hook.proxy.activity.injectRes
 import me.teble.xposed.autodaily.hook.utils.ToastUtil
 import me.teble.xposed.autodaily.utils.LogUtil
@@ -59,7 +59,7 @@ class QQSettingSettingActivityHook : BaseHook() {
         val hooker: Hooker = { param ->
             try {
                 val clazz: Class<*> = load(FormSimpleItem) ?: load(FormCommonSingleLineItem)!!
-                val obj = param.thisObject
+                val obj = param.thisObject!!
                 var isFragment = false
                 val activity = if (obj is Activity) {
                     obj

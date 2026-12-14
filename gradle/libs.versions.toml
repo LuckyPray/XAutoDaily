@@ -6,8 +6,9 @@ ahoCorasickDoubleArrayTrie = "1.2.3"
 annotation = "1.9.1"
 apiVersion = "13.1.5"
 byteBuddyAndroid = "1.18.8"
+dexmaker = "2.28.6"
 desugar_jdk_libs = "2.1.5"
-ezxhelper = "1.0.3"
+junit = "4.13.2"
 api = "82"
 flatbuffersJava = "23.5.26"
 hiddenapibypass = "6.1"
@@ -16,6 +17,7 @@ hutoolCore = "5.8.37"
 kotlin = "2.1.20"
 compose = "1.8.0"
 kotlinxCollectionsImmutable = "0.3.8"
+kotlinxCoroutines = "1.10.1"
 kotlinxDatetime = "0.6.2"
 kotlinxSerializationJson = "1.8.1"
 lifecycle = "2.8.7"
@@ -55,10 +57,13 @@ androidx-lifecycle-viewmodel-ktx = { module = "androidx.lifecycle:lifecycle-view
 
 byte-buddy-android = { module = "net.bytebuddy:byte-buddy-android", version.ref = "byteBuddyAndroid" }
 
+dexmaker = { module = "com.linkedin.dexmaker:dexmaker", version.ref = "dexmaker" }
 desugar_jdk_libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugar_jdk_libs" }
+junit = { module = "junit:junit", version.ref = "junit" }
 flatbuffers-java = { module = "com.google.flatbuffers:flatbuffers-java", version.ref = "flatbuffersJava" }
 hiddenapibypass = { module = "org.lsposed.hiddenapibypass:hiddenapibypass", version.ref = "hiddenapibypass" }
 kotlinx-collections-immutable = { module = "org.jetbrains.kotlinx:kotlinx-collections-immutable", version.ref = "kotlinxCollectionsImmutable" }
+kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "kotlinxCoroutines" }
 kotlinx-datetime = { module = "org.jetbrains.kotlinx:kotlinx-datetime", version.ref = "kotlinxDatetime" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
 kaml = { module = "com.charleskorn.kaml:kaml", version.ref = "kaml" }
@@ -67,7 +72,6 @@ okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 hutool-core = { module = "cn.hutool:hutool-core", version.ref = "hutoolCore" }
 protoc = { module = "com.google.protobuf:protoc", version.ref = "protoc" }
 protobuf-kotlin-lite = { module = "com.google.protobuf:protobuf-kotlin-lite", version.ref = "protoc" }
-ezxhelper = { module = "com.github.kyuubiran:EzXHelper", version.ref = "ezxhelper" }
 api = { module = "de.robv.android.xposed:api", version.ref = "api" }
 androidx-multidex = { module = "androidx.multidex:multidex", version.ref = "multidex" }
 provider = { module = "dev.rikka.shizuku:provider", version.ref = "provider" }
