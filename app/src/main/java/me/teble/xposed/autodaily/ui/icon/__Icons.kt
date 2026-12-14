@@ -10,6 +10,7 @@ import me.teble.xposed.autodaily.ui.icon.icons.ChevronRight
 import me.teble.xposed.autodaily.ui.icon.icons.Chosen
 import me.teble.xposed.autodaily.ui.icon.icons.Close
 import me.teble.xposed.autodaily.ui.icon.icons.Configuration
+import me.teble.xposed.autodaily.ui.icon.icons.Debug
 import me.teble.xposed.autodaily.ui.icon.icons.Delete
 import me.teble.xposed.autodaily.ui.icon.icons.Edit
 import me.teble.xposed.autodaily.ui.icon.icons.Error
@@ -47,6 +48,7 @@ public val Icons.AllIcons: ____KtList<ImageVector>
           About,
           Setting,
           Status,
+          Debug,
           Notice,
           ChevronRight,
           Info,

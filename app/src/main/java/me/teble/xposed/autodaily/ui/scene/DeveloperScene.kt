@@ -17,7 +17,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import me.teble.xposed.autodaily.R
-import me.teble.xposed.autodaily.activity.common.ThemeViewModel
 import me.teble.xposed.autodaily.ui.composable.ImageItem
 import me.teble.xposed.autodaily.ui.composable.RoundedSnackbarHost
 import me.teble.xposed.autodaily.ui.composable.TopBar
@@ -26,14 +25,12 @@ import me.teble.xposed.autodaily.ui.graphics.SmootherShape
 import me.teble.xposed.autodaily.ui.layout.defaultNavigationBarPadding
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme.colors
 
-
 @Composable
 fun DeveloperScene(
     backClick: () -> Unit,
 
     viewmodel: DeveloperViewModel = viewModel()
 ) {
-
     val context = LocalContext.current
     XaScaffold(
         topBar = {
@@ -61,12 +58,10 @@ fun DeveloperScene(
     }
 }
 
-
 @Composable
 private fun AuthorLayout(
     openAuthorGithub: (String) -> Unit
 ) {
-
     val colors = colors
     Column(
         modifier = Modifier
@@ -120,6 +115,5 @@ private fun AuthorItem(
         clickEnabled = { true },
         shape = SmootherShape(12.dp),
         onClick = onClick
-
     )
 }

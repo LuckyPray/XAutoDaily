@@ -26,16 +26,18 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import me.teble.xposed.autodaily.activity.common.ThemeViewModel
 import me.teble.xposed.autodaily.ui.dialog.CheckTargetsOverlayUI
-import me.teble.xposed.autodaily.ui.dialog.TASK_ENV_SELECTION_RESULT
 import me.teble.xposed.autodaily.ui.dialog.NoticeOverlayUI
 import me.teble.xposed.autodaily.ui.dialog.RestoreOverlayUI
+import me.teble.xposed.autodaily.ui.dialog.TASK_ENV_SELECTION_RESULT
 import me.teble.xposed.autodaily.ui.dialog.ThemeOverlayUI
 import me.teble.xposed.autodaily.ui.dialog.UpdateOverlayUI
 import me.teble.xposed.autodaily.ui.scene.AboutScene
+import me.teble.xposed.autodaily.ui.scene.DebugScene
 import me.teble.xposed.autodaily.ui.scene.DeveloperScene
 import me.teble.xposed.autodaily.ui.scene.EditEnvScene
 import me.teble.xposed.autodaily.ui.scene.LicenseScene
 import me.teble.xposed.autodaily.ui.scene.MainScene
+import me.teble.xposed.autodaily.ui.scene.ScriptScene
 import me.teble.xposed.autodaily.ui.scene.SettingScene
 import me.teble.xposed.autodaily.ui.scene.SignScene
 import me.teble.xposed.autodaily.ui.scene.SignStateScene
@@ -46,12 +48,14 @@ import me.teble.xposed.autodaily.utils.LogUtil
 enum class Screen {
     Main,
     Sign,
-    About,
+    Script,
+    SignState,
     Setting,
-    Developer,
+    About,
+    Debug,
     License,
+    Developer,
     EditEnv,
-    SignState
 }
 
 @Keep
@@ -70,12 +74,14 @@ sealed class NavigationItem(val route: String)
 sealed class SceneItem(route: String) : NavigationItem(route) {
     data object Main : SceneItem(Screen.Main.name)
     data object Sign : SceneItem(Screen.Sign.name)
-    data object About : SceneItem(Screen.About.name)
-    data object Setting : SceneItem(Screen.Setting.name)
-    data object Developer : SceneItem(Screen.Developer.name)
-    data object License : SceneItem(Screen.License.name)
-
+    data object Script : SceneItem(Screen.Script.name)
     data object SignState : SceneItem(Screen.SignState.name)
+    data object Setting : SceneItem(Screen.Setting.name)
+    data object About : SceneItem(Screen.About.name)
+    data object Debug : SceneItem(Screen.Debug.name)
+    data object License : SceneItem(Screen.License.name)
+    data object Developer : SceneItem(Screen.Developer.name)
+
     data class EditEnv(val taskGroup: String, val taskId: String) :
         SceneItem("${Screen.EditEnv.name}/${Uri.encode(taskGroup)}/${Uri.encode(taskId)}")
 }
@@ -145,7 +151,6 @@ fun XAutoDailyApp(themeViewModel: ThemeViewModel) {
     ) {
         XAutoDailyNavHost(navController, themeViewModel)
     }
-
 }
 
 @Composable
@@ -174,6 +179,9 @@ fun NavGraphBuilder.addSceneGraph(
             onNavigateToSign = {
                 navController.navigateItem(SceneItem.Sign)
             },
+            onNavigateToScript = {
+                navController.navigateItem(SceneItem.Script)
+            },
             onNavigateToSignState = {
                 navController.navigateItem(SceneItem.SignState)
             },
@@ -182,6 +190,9 @@ fun NavGraphBuilder.addSceneGraph(
             },
             onNavigateToAbout = {
                 navController.navigateItem(SceneItem.About)
+            },
+            onNavigateToDebug = {
+                navController.navigateItem(SceneItem.Debug)
             },
         )
     }
@@ -192,13 +203,35 @@ fun NavGraphBuilder.addSceneGraph(
             hasBackProvider = { true },
             onNavigateToEditEnvs = { groupId, taskId ->
                 navController.navigateItem(SceneItem.EditEnv(groupId, taskId))
-            })
+            },
+        )
+    }
+
+    composable(route = SceneItem.Script.route) {
+        ScriptScene(backClick = navController::popBackStack)
+    }
+
+    composable(route = SceneItem.SignState.route) {
+        SignStateScene(backClick = navController::popBackStack)
+    }
+
+    composable(route = SceneItem.Setting.route) {
+        SettingScene(
+            backClick = navController::popBackStack,
+            hasBackProvider = { true },
+            onNavigateToRestore = {
+                navController.navigateItem(DialogItem.Restore)
+            },
+            onNavigateToTheme = {
+                navController.navigateItem(DialogItem.Theme)
+            },
+        )
     }
 
     composable(route = SceneItem.About.route) {
         AboutScene(
-            hasBackProvider = { true },
             backClick = navController::popBackStack,
+            hasBackProvider = { true },
             onNavigateToUpdate = {
                 navController.navigateItem(DialogItem.Update(it))
             },
@@ -211,34 +244,16 @@ fun NavGraphBuilder.addSceneGraph(
         )
     }
 
-
-    composable(route = SceneItem.Setting.route) {
-        SettingScene(
-            backClick = navController::popBackStack,
-            onNavigateToRestore = {
-                navController.navigateItem(DialogItem.Restore)
-            },
-            onNavigateToTheme = {
-                navController.navigateItem(DialogItem.Theme)
-            },
-            hasBackProvider = { true },
-        )
-    }
-
-
-
-    composable(route = SceneItem.Developer.route) {
-        DeveloperScene(
-            backClick = navController::popBackStack,
-        )
+    composable(route = SceneItem.Debug.route) {
+        DebugScene(backClick = navController::popBackStack)
     }
 
     composable(route = SceneItem.License.route) {
         LicenseScene(backClick = navController::popBackStack)
     }
 
-    composable(route = SceneItem.SignState.route) {
-        SignStateScene(backClick = navController::popBackStack)
+    composable(route = SceneItem.Developer.route) {
+        DeveloperScene(backClick = navController::popBackStack)
     }
 
     composable(route = "${Screen.EditEnv.name}/{taskGroup}/{taskId}") { backStackEntry ->
@@ -255,7 +270,6 @@ fun NavGraphBuilder.addSceneGraph(
             taskId = taskId,
         )
     }
-
 }
 
 fun NavGraphBuilder.addBottomSheetGraph(
@@ -323,5 +337,4 @@ fun NavGraphBuilder.addBottomSheetGraph(
             onDismiss = navController::popBackStack
         )
     }
-
 }

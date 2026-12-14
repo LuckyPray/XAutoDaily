@@ -23,25 +23,25 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import me.teble.xposed.autodaily.task.model.Task
 import me.teble.xposed.autodaily.task.model.TaskGroup
+import me.teble.xposed.autodaily.ui.LocalHostAccount
 import me.teble.xposed.autodaily.ui.composable.SmallTitle
 import me.teble.xposed.autodaily.ui.composable.SwitchInfoDivideItem
 import me.teble.xposed.autodaily.ui.composable.SwitchInfoItem
 import me.teble.xposed.autodaily.ui.composable.SwitchTextItem
 import me.teble.xposed.autodaily.ui.composable.XaScaffold
-import me.teble.xposed.autodaily.ui.LocalHostAccount
-import me.teble.xposed.autodaily.ui.runForDisplayedAccount
 import me.teble.xposed.autodaily.ui.graphics.SmootherShape
 import me.teble.xposed.autodaily.ui.layout.defaultNavigationBarPadding
+import me.teble.xposed.autodaily.ui.runForDisplayedAccount
 import me.teble.xposed.autodaily.ui.theme.DefaultAlpha
 import me.teble.xposed.autodaily.ui.theme.DisabledAlpha
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme.colors
-
 
 @Composable
 fun SignScene(
     backClick: () -> Unit,
     hasBackProvider: () -> Boolean,
     onNavigateToEditEnvs: (taskGroup: String, taskId: String) -> Unit,
+
     signViewModel: SignViewModel = viewModel()
 ) {
     val account = LocalHostAccount.current
@@ -81,7 +81,6 @@ fun SignScene(
             },
         )
     }
-
 }
 
 @Composable
@@ -107,7 +106,6 @@ private fun ColumnScope.GroupColumn(
             }
 
         }
-
     }
 }
 
@@ -120,7 +118,6 @@ private fun SignItem(
     onTaskEnabledChange: (Task, Boolean) -> Unit,
 ) {
     val groupTitle by remember { derivedStateOf { taskGroup.id } }
-
 
     val tasks by remember { derivedStateOf { taskGroup.tasks } }
 
@@ -137,7 +134,6 @@ private fun SignItem(
             modifier = Modifier
                 .padding(bottom = 8.dp, start = 16.dp),
         )
-
 
         Column(
             modifier = Modifier
@@ -188,8 +184,6 @@ private fun SignItem(
                             onClick = setEnabled
                         )
                     }
-
-
                 } else {
                     if (clickFlag) {
                         SwitchInfoDivideItem(
@@ -216,11 +210,8 @@ private fun SignItem(
                             onClick = setEnabled
                         )
                     }
-
-
                 }
             }
-
         }
     }
 }

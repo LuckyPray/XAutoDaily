@@ -27,13 +27,11 @@ import me.teble.xposed.autodaily.ui.layout.defaultNavigationBarPadding
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme
 import me.teble.xposed.autodaily.utils.getTextFromModuleAssets
 
-
 @OptIn(ExperimentalSerializationApi::class)
 @Composable
 fun LicenseScene(
     backClick: () -> Unit,
 ) {
-
     val dependencyList = remember {
         mutableStateListOf(
             *Json.decodeFromString<List<Dependency>>(
@@ -64,13 +62,11 @@ fun LicenseScene(
             }
         }
 
-
     }
 }
 
 @Composable
 fun DependencyItem(dependency: Dependency) {
-
     val colors = XAutodailyTheme.colors
     Column(
         modifier = Modifier
@@ -104,6 +100,5 @@ fun DependencyItem(dependency: Dependency) {
                 colors.colorTextSecondary
             }
         )
-
     }
 }
