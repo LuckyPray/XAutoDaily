@@ -110,30 +110,46 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             hostPackageName = loadPackageParam.packageName
             hostProcessName = loadPackageParam.processName
             hostClassLoader = loadPackageParam.classLoader
-            TinkerStartupHook.initializeBeforeAppCreate(
-                loadPackageParam.classLoader,
-                loadPackageParam.packageName,
-                ::initializeAfterTinkerApplied,
-            )
+            runCatching {
+                TinkerStartupHook.initializeBeforeAppCreate(
+                    loadPackageParam.classLoader,
+                    loadPackageParam.packageName,
+                    ::initializeAfterTinkerApplied,
+                )
+            }.onFailure {
+                Log.e("XALog", "Tinker startup hook failed, fallback to direct application hook", it)
+                installBaseApplicationOnCreateHook(loadPackageParam.classLoader)
+            }
         }
     }
 
     private fun initializeAfterTinkerApplied(runtimeClassLoader: ClassLoader) {
-        updateHostClassLoader(runtimeClassLoader)
+        runCatching {
+            updateHostClassLoader(runtimeClassLoader)
+            installBaseApplicationOnCreateHook(runtimeClassLoader)
+        }.onFailure {
+            Log.e("XALog", "Host application hook failed, fallback to system Application", it)
+            installBaseApplicationOnCreateHook(runtimeClassLoader, forceSystemApplication = true)
+        }
+    }
+
+    private fun installBaseApplicationOnCreateHook(
+        runtimeClassLoader: ClassLoader,
+        forceSystemApplication: Boolean = false,
+    ) {
         if (baseApplicationOnCreateHookInstalled) {
             return
         }
-
-        val baseApplicationClass = runtimeClassLoader.loadClass(BaseApplicationImpl)
-        val onCreate = findMethod(baseApplicationClass) {
-            name == "onCreate" && emptyParam
-        }
+        val onCreate = findApplicationOnCreateMethod(runtimeClassLoader, forceSystemApplication)
+            ?: throw NoSuchMethodException("Application.onCreate()")
         onCreate.hookBefore {
             if (hostInit) return@hookBefore
 
             val application = it.thisObject as Application
             // Tinker 更新的是 Context 的运行时 loader，Application 类本身可能仍由旧 loader 定义。
-            val finalClassLoader = application.classLoader ?: runtimeClassLoader
+            val finalClassLoader = application.classLoader
+                ?: application.javaClass.classLoader
+                ?: runtimeClassLoader
             updateHostClassLoader(finalClassLoader)
             initializeHost(application)
         }
@@ -141,6 +157,29 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             if (ProcUtil.isMain) HostDaemonClient.start()
         }
         baseApplicationOnCreateHookInstalled = true
+    }
+
+    private fun findApplicationOnCreateMethod(
+        runtimeClassLoader: ClassLoader,
+        forceSystemApplication: Boolean,
+    ): Method? {
+        val classes = if (forceSystemApplication) {
+            listOf(Application::class.java)
+        } else {
+            listOfNotNull(
+                runCatching { runtimeClassLoader.loadClass(BaseApplicationImpl) }.getOrNull(),
+                Application::class.java,
+            )
+        }
+        return classes.firstNotNullOfOrNull { clazz ->
+            runCatching {
+                clazz.declaredMethods.firstOrNull {
+                    it.name == "onCreate" && it.parameterTypes.isEmpty()
+                } ?: clazz.getMethods().firstOrNull {
+                    it.name == "onCreate" && it.parameterTypes.isEmpty()
+                }
+            }.getOrNull()?.apply { isAccessible = true }
+        }
     }
 
     private fun updateHostClassLoader(classLoader: ClassLoader) {
