@@ -35,9 +35,9 @@ import kotlin.system.exitProcess
 @Composable
 fun SettingScene(
     backClick: () -> Unit,
+    hasBackProvider: () -> Boolean,
     onNavigateToRestore: () -> Unit,
     onNavigateToTheme: () -> Unit,
-    hasBackProvider: () -> Boolean,
 
     viewmodel: SettingViewModel = viewModel()
 ) {

@@ -9,7 +9,6 @@ open class BaseViewModel : ViewModel() {
 
     val snackbarHostState = SnackbarHostState()
 
-
     /**
      * 展示对应 Snackbar
      * @param text 文本内容

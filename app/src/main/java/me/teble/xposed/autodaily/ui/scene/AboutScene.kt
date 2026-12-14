@@ -25,11 +25,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import me.teble.xposed.autodaily.activity.common.ThemeViewModel
 import me.teble.xposed.autodaily.ui.composable.Icon
 import me.teble.xposed.autodaily.ui.composable.RoundedSnackbarHost
 import me.teble.xposed.autodaily.ui.composable.Text
-import me.teble.xposed.autodaily.ui.composable.TextInfoItem
 import me.teble.xposed.autodaily.ui.composable.TextItem
 import me.teble.xposed.autodaily.ui.composable.TopBar
 import me.teble.xposed.autodaily.ui.composable.XaScaffold
@@ -40,7 +38,6 @@ import me.teble.xposed.autodaily.ui.icon.icons.XAutoDaily
 import me.teble.xposed.autodaily.ui.icon.icons.XAutoDailyRound
 import me.teble.xposed.autodaily.ui.layout.defaultNavigationBarPadding
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme.colors
-
 
 @Composable
 fun AboutScene(
@@ -53,7 +50,6 @@ fun AboutScene(
     viewmodel: AboutViewModel = viewModel()
 ) {
     val context = LocalContext.current
-
     XaScaffold(
         topBar = {
             TopBar(text = "关于", backClick = backClick, hasBackProvider = hasBackProvider)
@@ -95,8 +91,6 @@ fun AboutScene(
             )
         }
     }
-
-
 }
 
 @Composable
@@ -104,7 +98,6 @@ private fun BuildConfigLayout(
     moduleVersionName: () -> String,
     moduleVersionCode: () -> Int,
 ) {
-
     val colors = colors
     Image(
         Icons.XAutoDailyRound,
@@ -179,7 +172,9 @@ private fun UpdateLayout(
                 color = { colors.colorText }
             )
         }
+
         Spacer(modifier = Modifier.width(16.dp))
+
         if (hasUpdate()) {
             Text(
                 text = "有新版本",
@@ -222,7 +217,6 @@ private fun OthterLayout(
     openGithub: () -> Unit,
     openTelegram: () -> Unit,
 ) {
-
     val colors = colors
     Column(
         modifier = Modifier
@@ -256,7 +250,5 @@ private fun OthterLayout(
                 .clip(SmootherShape(12.dp)),
             onClick = openTelegram
         )
-
     }
-
 }

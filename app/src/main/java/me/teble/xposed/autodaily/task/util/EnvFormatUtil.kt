@@ -157,6 +157,18 @@ object EnvFormatUtil {
                 return URLDecoder.decode(str, Charset.forName("UTF-8"))
             }
 
+            argFunc.startsWith("bkn(") -> {
+                val tmpStr = argFunc.substring(4, argFunc.length - 1)
+                val str = format(tmpStr, qDomain, env)
+                return CalculationUtil.getBkn(str).toString()
+            }
+
+            argFunc.startsWith("qqMusicSign(") -> {
+                val tmpStr = argFunc.substring(12, argFunc.length - 1)
+                val str = format(tmpStr, qDomain, env)
+                return CalculationUtil.getQQMusicSign(str)
+            }
+
             argFunc.startsWith("taskEnable(") -> {
                 val taskName = argFunc.substring(11, argFunc.length - 1)
                 LogUtil.d("taskEnable($taskName) -> ${Task(taskName).enable}")

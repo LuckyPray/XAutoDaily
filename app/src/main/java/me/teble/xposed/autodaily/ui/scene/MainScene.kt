@@ -37,8 +37,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import me.teble.xposed.autodaily.BuildConfig
 import me.teble.xposed.autodaily.ui.LocalHostAccount
-import me.teble.xposed.autodaily.ui.runForDisplayedAccount
 import me.teble.xposed.autodaily.ui.composable.Icon
 import me.teble.xposed.autodaily.ui.composable.RoundedSnackbarHost
 import me.teble.xposed.autodaily.ui.composable.Text
@@ -49,6 +49,7 @@ import me.teble.xposed.autodaily.ui.icon.Icons
 import me.teble.xposed.autodaily.ui.icon.icons.About
 import me.teble.xposed.autodaily.ui.icon.icons.ChevronRight
 import me.teble.xposed.autodaily.ui.icon.icons.Configuration
+import me.teble.xposed.autodaily.ui.icon.icons.Debug
 import me.teble.xposed.autodaily.ui.icon.icons.Notice
 import me.teble.xposed.autodaily.ui.icon.icons.Script
 import me.teble.xposed.autodaily.ui.icon.icons.Setting
@@ -56,20 +57,22 @@ import me.teble.xposed.autodaily.ui.icon.icons.Status
 import me.teble.xposed.autodaily.ui.layout.HorizontalPadding
 import me.teble.xposed.autodaily.ui.layout.StatusBarsTopPadding
 import me.teble.xposed.autodaily.ui.layout.defaultNavigationBarPadding
+import me.teble.xposed.autodaily.ui.runForDisplayedAccount
 import me.teble.xposed.autodaily.ui.theme.CardDisabledAlpha
 import me.teble.xposed.autodaily.ui.theme.DefaultAlpha
 import me.teble.xposed.autodaily.ui.theme.DisabledAlpha
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme.colors
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme.signFontFamily
 
-
 @Composable
 fun MainScene(
     onNavigateToNotice: (String) -> Unit,
     onNavigateToSign: () -> Unit,
+    onNavigateToScript: () -> Unit,
     onNavigateToSignState: () -> Unit,
     onNavigateToSetting: () -> Unit,
     onNavigateToAbout: () -> Unit,
+    onNavigateToDebug: () -> Unit,
 
     viewmodel: MainViewModel = viewModel(),
 ) {
@@ -110,17 +113,16 @@ fun MainScene(
             })
             GridLayout(
                 onNavigateToSign = onNavigateToSign,
+                onNavigateToScript = onNavigateToScript,
                 onNavigateToSignState = onNavigateToSignState,
                 onNavigateToSetting = onNavigateToSetting,
                 onNavigateToAbout = onNavigateToAbout,
+                onNavigateToDebug = onNavigateToDebug,
                 turnTaskSize = viewmodel::turnTaskSize
             )
         }
-
     }
-
 }
-
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -184,16 +186,17 @@ private fun ColumnScope.Banner(execTaskNum: () -> Int, signClick: () -> Unit) {
             )
         }
 
-
     }
 }
 
 @Composable
 private fun GridLayout(
     onNavigateToSign: () -> Unit,
+    onNavigateToScript: () -> Unit,
     onNavigateToSignState: () -> Unit,
     onNavigateToSetting: () -> Unit,
     onNavigateToAbout: () -> Unit,
+    onNavigateToDebug: () -> Unit,
     turnTaskSize: () -> Int
 ) {
     val colors = colors
@@ -214,7 +217,12 @@ private fun GridLayout(
                 onClick = onNavigateToSign
             )
             CardItem(
-                iconColor = Color(0xFF8286FF), Icons.Script, "自定义脚本", { "敬请期待" }, false
+                iconColor = Color(0xFF8286FF),
+                Icons.Script,
+                "自定义脚本",
+                { "敬请期待" },
+                false,
+                onClick = onNavigateToScript
             )
         }
         Column(
@@ -228,13 +236,12 @@ private fun GridLayout(
             TextItem(iconColor = Color(0xFF57D5AF), Icons.Status, "签到状态", onNavigateToSignState)
             TextItem(iconColor = Color(0xFF60D893), Icons.Setting, "设置", onNavigateToSetting)
             TextItem(iconColor = Color(0xFFFFBC04), Icons.About, "关于", onNavigateToAbout)
-
+            if (BuildConfig.DEBUG) {
+                TextItem(iconColor = Color(0xFFE66F6F), Icons.Debug, "调试", onNavigateToDebug)
+            }
         }
     }
-
-
 }
-
 
 @Composable
 private fun RowScope.CardItem(
@@ -352,4 +359,3 @@ private fun TextItem(
         )
     }
 }
-
