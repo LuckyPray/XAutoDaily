@@ -14,8 +14,10 @@ internal object TinkerStartupHook {
 
     // 宿主桥接尚未安装，此阶段只能使用系统日志，不能触发 LogUtil 的业务依赖初始化。
     private const val TAG = "XALog"
-    private const val QFIX_APPLICATION_IMPL_PROXY =
-        "com.tencent.common.app.QFixApplicationImplProxy"
+    private val QFIX_APPLICATION_CLASSES = listOf(
+        "com.tencent.common.app.QFixApplicationImplProxy",
+        "com.tencent.common.app.QFixApplicationImpl",
+    )
 
     private val installed = AtomicBoolean(false)
 
@@ -58,15 +60,24 @@ internal object TinkerStartupHook {
         }
 
         try {
-            val proxyClass = initialClassLoader.loadClass(QFIX_APPLICATION_IMPL_PROXY)
-            val attachBaseContext =
-                proxyClass.getDeclaredMethod("attachBaseContext", Context::class.java)
+            val attachBaseContext = QFIX_APPLICATION_CLASSES.firstNotNullOfOrNull { className ->
+                runCatching {
+                    initialClassLoader.loadClass(className)
+                        .getDeclaredMethod("attachBaseContext", Context::class.java)
+                }.getOrNull()
+            }
+            if (attachBaseContext == null) {
+                complete(initialClassLoader)
+                return
+            }
 
             val beforeHook = attachBaseContext.hookBefore {
                 callingThread.set(Thread.currentThread())
             }
-            val afterHook = attachBaseContext.hookAfter {
-                complete(capturedClassLoader.get() ?: initialClassLoader)
+            val afterHook = attachBaseContext.hookAfter { param ->
+                val fallbackLoader =
+                    (param.args.getOrNull(0) as? Context)?.classLoader ?: initialClassLoader
+                complete(capturedClassLoader.get() ?: fallbackLoader)
             }
             attachHooks.set(listOf(beforeHook, afterHook))
             if (beforeHook === Unhook.NOOP || afterHook === Unhook.NOOP) {
@@ -91,10 +102,6 @@ internal object TinkerStartupHook {
                     }
                 },
             )
-        } catch (e: ClassNotFoundException) {
-            complete(initialClassLoader)
-        } catch (e: NoSuchMethodException) {
-            complete(initialClassLoader)
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to install Tinker startup hook, using initial class loader", e)
             complete(initialClassLoader)
