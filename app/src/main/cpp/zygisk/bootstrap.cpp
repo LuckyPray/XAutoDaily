@@ -10,10 +10,60 @@
 namespace xa::zygisk {
 namespace {
 constexpr const char *ENTRY_CLASS = "me.teble.xposed.autodaily.hook.loader.zygisk.ZygiskEntry";
+
+// In postAppSpecialize the active managed frame is Zygote (Domain::kPlatform),
+// so calling VMRuntime.setHiddenApiExemptions(["L"]) succeeds directly without
+// triggering app-domain hidden API restrictions on Android 13-17.
+void exempt_hidden_apis(JNIEnv *env) {
+    if (env == nullptr) return;
+    jclass vm_cls = env->FindClass("dalvik/system/VMRuntime");
+    if (vm_cls == nullptr) {
+        env->ExceptionClear();
+        LOGW("exempt_hidden_apis: VMRuntime not found");
+        return;
+    }
+    jmethodID get_rt = env->GetStaticMethodID(vm_cls, "getRuntime", "()Ldalvik/system/VMRuntime;");
+    jmethodID set_ex = env->GetMethodID(vm_cls, "setHiddenApiExemptions", "([Ljava/lang/String;)V");
+    if (get_rt == nullptr || set_ex == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(vm_cls);
+        LOGW("exempt_hidden_apis: VMRuntime methods not found");
+        return;
+    }
+    jobject rt = env->CallStaticObjectMethod(vm_cls, get_rt);
+    env->DeleteLocalRef(vm_cls);
+    if (rt == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        LOGW("exempt_hidden_apis: VMRuntime.getRuntime failed");
+        return;
+    }
+    jclass str_cls = env->FindClass("java/lang/String");
+    jstring prefix = env->NewStringUTF("L");
+    jobjectArray arr = str_cls != nullptr ? env->NewObjectArray(1, str_cls, prefix) : nullptr;
+    if (str_cls != nullptr) env->DeleteLocalRef(str_cls);
+    if (prefix != nullptr) env->DeleteLocalRef(prefix);
+    if (arr == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(rt);
+        LOGW("exempt_hidden_apis: failed to allocate exemption array");
+        return;
+    }
+    env->CallVoidMethod(rt, set_ex, arr);
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        LOGW("exempt_hidden_apis: setHiddenApiExemptions threw");
+    } else {
+        LOGI("exempt_hidden_apis: hidden API exemptions applied");
+    }
+    env->DeleteLocalRef(arr);
+    env->DeleteLocalRef(rt);
+}
 }  // namespace
 
 bool bootstrap_payload(JNIEnv *env, const std::string &apk_path,
                        const std::string &process_name, const std::string &data_dir) {
+    exempt_hidden_apis(env);
     // Read all classes*.dex from the copied package and build an
     // InMemoryDexClassLoader. An APK-path DexClassLoader is not usable
     // here: newer Android/target SDK combinations reject writable DEX paths

@@ -43,6 +43,13 @@ bool copy_fd_to_path(int src_fd, const std::string &dst_path, uint64_t max_bytes
         return false;
     }
 
+    if (lseek(src_fd, 0, SEEK_SET) < 0) {
+        close(dst_fd);
+        unlink(tmp_path.c_str());
+        LOGE("copy_fd_to_path: lseek failed (errno=%d)", errno);
+        return false;
+    }
+
     uint8_t buf[65536];
     bool ok = true;
     ssize_t n;

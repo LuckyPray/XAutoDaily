@@ -172,16 +172,41 @@ bool probe_art_method_layout(JNIEnv *env, const MethodLayout &layout, size_t *me
         }
     }
     if (af_off < 0) {
-        // Fallback: OEM builds where the reflection flags field does not mirror
-        // the ArtMethod word. Accept the offset where every ctor shows clean
-        // dex-level constructor flags (public/private/protected/final/varargs/
-        // synthetic + constructor, nothing else).
+        // Fallback 1: ArtMethod::access_flags_ may carry runtime upper bits
+        // (e.g. kAccPublicApi, kAccNterp*FastPath, kAccSingleImplementation)
+        // that are stripped or updated separately from Executable.accessFlags.
+        constexpr uint32_t JAVA_AND_CTOR_MASK = 0x1FFFFu;
         for (size_t off = 0; off + 4 <= delta && off + 4 <= 64; off += 4) {
             bool all = true;
             for (jsize i = 0; i < n; ++i) {
                 uint32_t v = 0;
                 memcpy(&v, reinterpret_cast<const void *>(arts[i] + off), sizeof(v));
-                if ((v & ACC_CONSTRUCTOR) == 0 || (v & ~0x11097u) != 0) {
+                if ((v & ACC_CONSTRUCTOR) == 0 ||
+                    (v & JAVA_AND_CTOR_MASK) != (flags_arr[i] & JAVA_AND_CTOR_MASK)) {
+                    all = false;
+                    break;
+                }
+            }
+            if (all) {
+                if (af_off >= 0) {
+                    dump_bytes("multiple masked access_flags offsets");
+                    return false;
+                }
+                af_off = static_cast<long>(off);
+            }
+        }
+    }
+    if (af_off < 0) {
+        // Fallback 2: OEM builds where the reflection flags field does not mirror
+        // the ArtMethod word. Accept the offset where every ctor shows clean
+        // dex-level constructor flags (public/private/protected/final/varargs/
+        // synthetic + constructor, nothing else in the low 17 bits).
+        for (size_t off = 0; off + 4 <= delta && off + 4 <= 64; off += 4) {
+            bool all = true;
+            for (jsize i = 0; i < n; ++i) {
+                uint32_t v = 0;
+                memcpy(&v, reinterpret_cast<const void *>(arts[i] + off), sizeof(v));
+                if ((v & ACC_CONSTRUCTOR) == 0 || ((v & 0x1FFFFu) & ~0x11097u) != 0) {
                     all = false;
                     break;
                 }

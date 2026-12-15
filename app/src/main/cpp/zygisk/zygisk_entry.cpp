@@ -230,8 +230,9 @@ public:
         int apk_fd = apk_fd_;
         apk_fd_ = -1;
 
-        std::string target_dir = data_dir_ + "/files/.xautodaily";
-        if (!ensure_dir(target_dir)) {
+        std::string files_dir = data_dir_ + "/files";
+        std::string target_dir = files_dir + "/.xautodaily";
+        if (!ensure_dir(files_dir) || !ensure_dir(target_dir)) {
             close(apk_fd);
             return;
         }

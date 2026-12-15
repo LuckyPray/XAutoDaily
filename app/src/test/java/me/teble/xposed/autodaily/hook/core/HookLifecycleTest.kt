@@ -44,4 +44,19 @@ class HookLifecycleTest {
         assertEquals(1, uninstallCount)
         assertNull(lifecycle.forKey("k"))
     }
+
+    @Test
+    fun noopUnhookIsSafeAndDistinctFromActiveUnhook() {
+        Unhook.NOOP.unhook()
+        val lifecycle = HookLifecycle<String, Callback, String>(
+            prepare = { it },
+            install = { true },
+            uninstall = { true },
+            order = compareByDescending { it.priority },
+        )
+        val handle = lifecycle.register("k", Callback(50, "cb"))
+        assertNotNull(handle)
+        org.junit.Assert.assertNotSame(Unhook.NOOP, handle)
+        handle!!.unhook()
+    }
 }

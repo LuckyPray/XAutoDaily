@@ -62,16 +62,18 @@ internal object TinkerStartupHook {
             val attachBaseContext =
                 proxyClass.getDeclaredMethod("attachBaseContext", Context::class.java)
 
-            attachHooks.set(
-                listOf(
-                    attachBaseContext.hookBefore {
-                        callingThread.set(Thread.currentThread())
-                    },
-                    attachBaseContext.hookAfter {
-                        complete(capturedClassLoader.get() ?: initialClassLoader)
-                    },
-                ),
-            )
+            val beforeHook = attachBaseContext.hookBefore {
+                callingThread.set(Thread.currentThread())
+            }
+            val afterHook = attachBaseContext.hookAfter {
+                complete(capturedClassLoader.get() ?: initialClassLoader)
+            }
+            attachHooks.set(listOf(beforeHook, afterHook))
+            if (beforeHook === Unhook.NOOP || afterHook === Unhook.NOOP) {
+                Log.w(TAG, "Tinker attachBaseContext hook unavailable, using initial class loader")
+                complete(initialClassLoader)
+                return
+            }
 
             constructorHooks.set(
                 BaseDexClassLoader::class.java.hookAllConstructorsAfter { param ->

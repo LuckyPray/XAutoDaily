@@ -33,7 +33,11 @@ xa_publish_payload() {
   printf '%s' "$2" > "$DATAPATH/main.apk.sha256.tmp" || return 1
   chmod 0644 "$DATAPATH/main.apk.tmp" "$DATAPATH/main.apk.sha256.tmp" || return 1
   # SCM_RIGHTS checks the Zygote's permission to read the payload FD.
-  chcon u:object_r:system_file:s0 "$DATAPATH/main.apk.tmp" || return 1
+  if [ -e /sys/fs/selinux/enforce ]; then
+    chcon u:object_r:system_file:s0 "$DATAPATH/main.apk.tmp" || return 1
+  else
+    chcon u:object_r:system_file:s0 "$DATAPATH/main.apk.tmp" 2>/dev/null || true
+  fi
   mv -f "$DATAPATH/main.apk.tmp" "$DATAPATH/main.apk" || return 1
   mv -f "$DATAPATH/main.apk.sha256.tmp" "$DATAPATH/main.apk.sha256" || return 1
 }

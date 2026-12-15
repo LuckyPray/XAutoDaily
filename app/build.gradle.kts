@@ -12,6 +12,7 @@ import org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Paths
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.time.LocalDateTime
@@ -200,12 +201,30 @@ android {
                     )
                     cppFlags += releaseFlags
                     cFlags += releaseFlags
-                    val configFlags = arrayOf(
+                    val configFlagsList = mutableListOf(
                         "-Oz",
                         "-DNDEBUG",
                         "-DPKG_NAME=${namespace}",
-                        "-DMODULE_SIGNATURE=FF9FF61037FF85BEDDBA5C98A3CB7600"
-                    ).joinToString(" ")
+                    )
+                    if (performSigning) {
+                        val releaseSignatureMd5 = runCatching {
+                            val properties = Properties().apply {
+                                load(signingPropFile.reader())
+                            }
+                            val storeFile = File(properties.getProperty("storeFilePath"))
+                            val storePassword = properties.getProperty("storePassword").toCharArray()
+                            val keyAlias = properties.getProperty("keyAlias")
+                            val ks = KeyStore.getInstance(KeyStore.getDefaultType())
+                            storeFile.inputStream().use { ks.load(it, storePassword) }
+                            val cert = ks.getCertificate(keyAlias) ?: return@runCatching null
+                            val md5 = MessageDigest.getInstance("MD5").digest(cert.encoded)
+                            md5.joinToString("") { "%02X".format(it) }
+                        }.getOrNull() ?: "FF9FF61037FF85BEDDBA5C98A3CB7600"
+                        configFlagsList += "-DMODULE_SIGNATURE=$releaseSignatureMd5"
+                    } else {
+                        configFlagsList += "-DSKIP_SIGNATURE_VERIFY"
+                    }
+                    val configFlags = configFlagsList.joinToString(" ")
                     arguments(
                         "-DCMAKE_BUILD_TYPE=Release",
                         "-DCMAKE_CXX_FLAGS_RELEASE=$configFlags",

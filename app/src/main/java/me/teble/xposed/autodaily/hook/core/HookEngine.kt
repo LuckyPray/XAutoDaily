@@ -8,6 +8,10 @@ import java.util.concurrent.ConcurrentHashMap
 
 fun interface Unhook {
     fun unhook()
+
+    companion object {
+        val NOOP: Unhook = Unhook {}
+    }
 }
 
 interface HookParam {

@@ -115,7 +115,7 @@ internal object ZygiskHookBridge {
 
     private fun failedHook(member: Member): Unhook {
         ZygiskEntry.log(Log.ERROR, TAG, "hook skipped (native hook unavailable): $member")
-        return Unhook {}
+        return Unhook.NOOP
     }
 
     fun invokeOriginal(member: Member, thisObject: Any?, args: Array<Any?>): Any? {

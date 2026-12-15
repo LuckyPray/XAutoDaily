@@ -131,7 +131,11 @@ class QQSettingSettingActivityHook : BaseHook() {
 
     private fun createEntry(settingConfigProviderClassName: String, isNewSetting: Boolean) {
         try {
-            val settingConfigProviderClass = load(settingConfigProviderClassName) ?: return
+            val settingConfigProviderClass = load(settingConfigProviderClassName)
+            if (settingConfigProviderClass == null) {
+                LogUtil.i("未找到设置提供类，跳过入口注册: $settingConfigProviderClassName")
+                return
+            }
             val methods = settingConfigProviderClass.getMethods(false)
             val cSimpleItemProcessor = methods.firstOrNull {
                 LogUtil.d("param: ${it.parameterTypes.toList()}, ${it.returnType.name}")
@@ -161,49 +165,57 @@ class QQSettingSettingActivityHook : BaseHook() {
             }
             val mSimpleItemProcessorOnClickListener = listeners.first()
             val hooker: Hooker = {
-                val context = it.args.first() as Context
-                val result = it.result as List<*>
-                val resId: Int =
-                    context.resources.getIdentifier("qui_tuning", "drawable", hostPackageName)
-                injectRes()
-                val item = cSimpleItemProcessor.new(
-                    *listOf(
-                        context,
-                        R.id.setting2Activity_settingEntryItem,
-                        "XAutoDaily",
-                        resId,
-                        ""
-                    ).take(cSimpleItemProcessorArgc).toTypedArray()
-                )
-                val function0 = mSimpleItemProcessorOnClickListener.parameterTypes.first()
-                val unit = hostClassLoader.loadClass("kotlin.Unit").fieldValue("INSTANCE")!!
-                val proxy =
-                    Proxy.newProxyInstance(hostClassLoader, arrayOf(function0)) { _, method, args ->
-                        if (method.name == "invoke") {
-                            try {
-                                val intent = Intent(context, ModuleActivity::class.java)
-                                context.startActivity(intent)
-                            } catch (e: Exception) {
-                                LogUtil.e(e)
+                try {
+                    val context = it.args.first() as Context
+                    val result = it.result as? List<*>
+                    if (result != null && result.isNotEmpty()) {
+                        val resId: Int =
+                            context.resources.getIdentifier("qui_tuning", "drawable", hostPackageName)
+                        injectRes()
+                        val item = cSimpleItemProcessor.new(
+                            *listOf(
+                                context,
+                                R.id.setting2Activity_settingEntryItem,
+                                "XAutoDaily",
+                                resId,
+                                ""
+                            ).take(cSimpleItemProcessorArgc).toTypedArray()
+                        )
+                        val function0 = mSimpleItemProcessorOnClickListener.parameterTypes.first()
+                        val unit = hostClassLoader.loadClass("kotlin.Unit").fieldValue("INSTANCE")!!
+                        val proxy =
+                            Proxy.newProxyInstance(hostClassLoader, arrayOf(function0)) { _, method, args ->
+                                if (method.name == "invoke") {
+                                    try {
+                                        val intent = Intent(context, ModuleActivity::class.java)
+                                        context.startActivity(intent)
+                                    } catch (e: Exception) {
+                                        LogUtil.e(e)
+                                    }
+                                }
+                                unit
                             }
-                        }
-                        unit
+                        mSimpleItemProcessorOnClickListener.invoke(item, proxy)
+                        val groupClass = result.first()!!::class.java
+                        LogUtil.d("groupClass: $groupClass")
+                        val constructor = groupClass.getConstructor(
+                            JavaList::class.java,
+                            CharSequence::class.java,
+                            CharSequence::class.java,
+                            Int::class.javaPrimitiveType,
+                            hostClassLoader.loadClass("kotlin.jvm.internal.DefaultConstructorMarker")
+                        )
+                        val group = constructor.newInstance(listOf(item), null, null, 6, null)
+                        val insertIndex = if (isNewSetting) minOf(1, result.size) else 0
+                        result.invoke("add", insertIndex, group)
                     }
-                mSimpleItemProcessorOnClickListener.invoke(item, proxy)
-                val groupClass = result.first()!!::class.java
-                LogUtil.d("groupClass: $groupClass")
-                val constructor = groupClass.getConstructor(
-                    JavaList::class.java,
-                    CharSequence::class.java,
-                    CharSequence::class.java,
-                    Int::class.javaPrimitiveType,
-                    hostClassLoader.loadClass("kotlin.jvm.internal.DefaultConstructorMarker")
-                )
-                val group = constructor.newInstance(listOf(item), null, null, 6, null)
-                val insertIndex = if (isNewSetting) 1 else 0
-                result.invoke("add", insertIndex, group)
+                } catch (e: Throwable) {
+                    LogUtil.e(e, "创建模块入口执行失败: $settingConfigProviderClassName")
+                    ToastUtil.send("创建模块入口失败，如有需要临时通过模块本体的跳转进入设置界面")
+                }
             }
             buildMethod.hookAfter(hooker)
+            LogUtil.i("已注册设置入口 Hook: ${settingConfigProviderClass.name}.${buildMethod.name}")
         } catch (e: Throwable) {
             LogUtil.e(e)
             ToastUtil.send("创建模块入口失败，如有需要临时通过模块本体的跳转进入设置界面")

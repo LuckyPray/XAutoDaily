@@ -1,6 +1,9 @@
 package me.teble.xposed.autodaily.hook.loader.zygisk
 
 import android.annotation.SuppressLint
+import android.app.Application
+import android.app.Instrumentation
+import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Process
@@ -12,9 +15,14 @@ import me.teble.xposed.autodaily.hook.base.modulePath
 import me.teble.xposed.autodaily.hook.core.HookEngineManager
 import me.teble.xposed.autodaily.hook.core.InjectionGuard
 import me.teble.xposed.autodaily.hook.core.NativeLibs
+import me.teble.xposed.autodaily.hook.core.Unhook
 import me.teble.xposed.autodaily.hook.core.hookAfter
+import me.teble.xposed.autodaily.hook.core.hookBefore
 import me.teble.xposed.autodaily.hook.enums.QQTypeEnum
+import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
@@ -62,6 +70,12 @@ object ZygiskEntry {
         try {
             modulePath = apkPath
             nativeLogInfo(TAG, "init: $processName module=${BuildConfig.VERSION_NAME} (zygisk mode claimed)")
+
+            runCatching {
+                HiddenApiBypass.addHiddenApiExemptions("L")
+            }.onFailure {
+                log(Log.WARN, TAG, "HiddenApiBypass failed (native exemption may still be active)", it)
+            }
 
             val nativeDir = prepareNativeLibs(apkPath, dataDir)
             NativeLibs.register(nativeDir)
@@ -168,15 +182,18 @@ object ZygiskEntry {
                 error("extracted size mismatch for ${entry.name}: expected=${entry.size}, actual=${tmpFile.length()}")
             }
 
-            if (outFile.exists()) {
-                outFile.setWritable(true)
-                if (!outFile.delete()) {
-                    error("failed to remove stale native library: ${outFile.absolutePath}")
-                }
-            }
-
+            // Set read-only before atomic rename so concurrent host processes never observe a writable .so.
+            tmpFile.setReadOnly()
             if (!tmpFile.renameTo(outFile)) {
-                error("failed to replace native library: ${outFile.absolutePath}")
+                if (outFile.exists()) {
+                    outFile.setWritable(true)
+                    if (!outFile.delete()) {
+                        error("failed to remove stale native library: ${outFile.absolutePath}")
+                    }
+                }
+                if (!tmpFile.renameTo(outFile)) {
+                    error("failed to replace native library: ${outFile.absolutePath}")
+                }
             }
         } finally {
             if (tmpFile.exists()) {
@@ -191,37 +208,16 @@ object ZygiskEntry {
         check(!file.canWrite()) { "native library is still writable: ${file.absolutePath}" }
     }
 
-    @SuppressLint("SoonBlockedPrivateApi", "PrivateApi")
+    @SuppressLint("SoonBlockedPrivateApi", "PrivateApi", "DiscouragedPrivateApi")
     private fun installHostBootstrap(pkg: String, apkPath: String, processName: String) {
-        val loadedApkClass = Class.forName("android.app.LoadedApk")
-        val createAppFactory = loadedApkClass.getDeclaredMethod(
-            "createAppFactory",
-            ApplicationInfo::class.java,
-            ClassLoader::class.java,
-        )
-        createAppFactory.hookAfter { param ->
-            if (param.throwable != null) return@hookAfter
-            val appInfo = param.args.getOrNull(0) as? ApplicationInfo ?: return@hookAfter
-            if (appInfo.packageName != pkg) return@hookAfter
-            val factory = param.result ?: return@hookAfter
-            installClassLoaderBootstrap(factory, pkg, apkPath, processName)
-        }
-    }
+        val hostBootstrapped = AtomicBoolean(false)
+        val bootstrapHooks = CopyOnWriteArrayList<Unhook>()
 
-    private fun installClassLoaderBootstrap(
-        factory: Any,
-        pkg: String,
-        apkPath: String,
-        processName: String,
-    ) {
-        val instantiate = factory.javaClass.getMethod(
-            "instantiateClassLoader",
-            ClassLoader::class.java,
-            ApplicationInfo::class.java,
-        )
-        instantiate.hookAfter { p2 ->
-            if (p2.throwable != null) return@hookAfter
-            val hostLoader = p2.result as? ClassLoader ?: return@hookAfter
+        fun onHostClassLoaderReady(source: String, hostLoader: ClassLoader) {
+            if (!hostBootstrapped.compareAndSet(false, true)) return
+            bootstrapHooks.forEach { runCatching { it.unhook() } }
+            bootstrapHooks.clear()
+            log(Log.INFO, TAG, "host ClassLoader captured via $source process=$processName loader=$hostLoader")
             ModuleEntry.handleLoadHost(
                 packageName = pkg,
                 processName = processName,
@@ -229,6 +225,140 @@ object ZygiskEntry {
                 modPath = apkPath,
             )
             log(Log.INFO, TAG, "host bootstrap initialized process=$processName")
+        }
+
+        // 1. Primary: Instrumentation.newApplication(ClassLoader, String, Context)
+        // Public SDK method (never hidden, never inlined into LoadedApk.makeApplicationInner),
+        // invoked after host ClassLoader creation and before Application.attachBaseContext/onCreate.
+        runCatching {
+            val newApplication = Instrumentation::class.java.getDeclaredMethod(
+                "newApplication",
+                ClassLoader::class.java,
+                String::class.java,
+                Context::class.java,
+            )
+            val unhook = newApplication.hookBefore { param ->
+                val context = param.args.getOrNull(2) as? Context ?: return@hookBefore
+                if (context.packageName != pkg) return@hookBefore
+                val hostLoader = param.args.getOrNull(0) as? ClassLoader ?: return@hookBefore
+                onHostClassLoaderReady("Instrumentation.newApplication", hostLoader)
+            }
+            if (unhook !== Unhook.NOOP) {
+                bootstrapHooks.add(unhook)
+            } else {
+                log(Log.WARN, TAG, "Instrumentation.newApplication hook unavailable")
+            }
+        }.onFailure {
+            log(Log.WARN, TAG, "failed to hook Instrumentation.newApplication", it)
+        }
+
+        // 2. Secondary: LoadedApk.createOrUpdateClassLoaderLocked(List)
+        // Large synchronized method (not inlined in boot-framework.oat).
+        runCatching {
+            val loadedApkClass = Class.forName("android.app.LoadedApk")
+            val mPackageNameField = loadedApkClass.getDeclaredField("mPackageName").apply {
+                isAccessible = true
+            }
+            val mClassLoaderField = loadedApkClass.getDeclaredField("mClassLoader").apply {
+                isAccessible = true
+            }
+            val createOrUpdate = loadedApkClass.getDeclaredMethod(
+                "createOrUpdateClassLoaderLocked",
+                List::class.java,
+            )
+            val unhook = createOrUpdate.hookAfter { param ->
+                if (param.throwable != null) return@hookAfter
+                val loadedApk = param.thisObject ?: return@hookAfter
+                val loadedPkg = mPackageNameField.get(loadedApk) as? String ?: return@hookAfter
+                if (loadedPkg != pkg) return@hookAfter
+                val hostLoader = mClassLoaderField.get(loadedApk) as? ClassLoader ?: return@hookAfter
+                onHostClassLoaderReady("LoadedApk.createOrUpdateClassLoaderLocked", hostLoader)
+            }
+            if (unhook !== Unhook.NOOP) {
+                bootstrapHooks.add(unhook)
+            } else {
+                log(Log.WARN, TAG, "LoadedApk.createOrUpdateClassLoaderLocked hook unavailable")
+            }
+        }.onFailure {
+            log(Log.WARN, TAG, "failed to hook LoadedApk.createOrUpdateClassLoaderLocked", it)
+        }
+
+        // 3. Tertiary: LoadedApk.createAppFactory -> AppComponentFactory.instantiateClassLoader
+        runCatching {
+            val loadedApkClass = Class.forName("android.app.LoadedApk")
+            val createAppFactory = loadedApkClass.getDeclaredMethod(
+                "createAppFactory",
+                ApplicationInfo::class.java,
+                ClassLoader::class.java,
+            )
+            val unhook = createAppFactory.hookAfter { param ->
+                if (param.throwable != null || hostBootstrapped.get()) return@hookAfter
+                val appInfo = param.args.getOrNull(0) as? ApplicationInfo ?: return@hookAfter
+                if (appInfo.packageName != pkg) return@hookAfter
+                val factory = param.result ?: return@hookAfter
+                runCatching {
+                    val instantiate = factory.javaClass.getMethod(
+                        "instantiateClassLoader",
+                        ClassLoader::class.java,
+                        ApplicationInfo::class.java,
+                    )
+                    val innerUnhook = instantiate.hookAfter { p2 ->
+                        if (p2.throwable != null) return@hookAfter
+                        val info = p2.args.getOrNull(1) as? ApplicationInfo
+                        if (info != null && info.packageName != pkg) return@hookAfter
+                        val hostLoader = p2.result as? ClassLoader ?: return@hookAfter
+                        onHostClassLoaderReady("AppComponentFactory.instantiateClassLoader", hostLoader)
+                    }
+                    if (innerUnhook !== Unhook.NOOP) {
+                        bootstrapHooks.add(innerUnhook)
+                    }
+                }.onFailure {
+                    log(Log.WARN, TAG, "failed to hook instantiateClassLoader", it)
+                }
+            }
+            if (unhook !== Unhook.NOOP) {
+                bootstrapHooks.add(unhook)
+            }
+        }.onFailure {
+            log(Log.WARN, TAG, "failed to hook LoadedApk.createAppFactory", it)
+        }
+
+        // 4. Final safety net: Instrumentation.callApplicationOnCreate(Application)
+        // Guarantees host initialization runs before Application.onCreate() even if
+        // TinkerStartupHook or BaseApplicationImpl.onCreate hook could not trigger.
+        runCatching {
+            val callAppOnCreate = Instrumentation::class.java.getDeclaredMethod(
+                "callApplicationOnCreate",
+                Application::class.java,
+            )
+            val appOnCreateHooks = CopyOnWriteArrayList<Unhook>()
+            val beforeUnhook = callAppOnCreate.hookBefore { param ->
+                val app = param.args.getOrNull(0) as? Application ?: return@hookBefore
+                val appPkg = app.packageName ?: app.applicationInfo?.packageName
+                if (appPkg != pkg) return@hookBefore
+                ModuleEntry.ensureHostInitialized(
+                    application = app,
+                    packageName = pkg,
+                    processName = processName,
+                    modPath = apkPath,
+                )
+            }
+            val afterUnhook = callAppOnCreate.hookAfter { param ->
+                val app = param.args.getOrNull(0) as? Application ?: return@hookAfter
+                val appPkg = app.packageName ?: app.applicationInfo?.packageName
+                if (appPkg != pkg) return@hookAfter
+                ModuleEntry.onHostApplicationCreated()
+                appOnCreateHooks.forEach { runCatching { it.unhook() } }
+                appOnCreateHooks.clear()
+            }
+            if (beforeUnhook !== Unhook.NOOP) appOnCreateHooks.add(beforeUnhook)
+            if (afterUnhook !== Unhook.NOOP) appOnCreateHooks.add(afterUnhook)
+        }.onFailure {
+            log(Log.WARN, TAG, "failed to hook Instrumentation.callApplicationOnCreate", it)
+        }
+
+        if (bootstrapHooks.isEmpty()) {
+            log(Log.ERROR, TAG, "no host ClassLoader bootstrap hooks could be installed")
         }
     }
 }

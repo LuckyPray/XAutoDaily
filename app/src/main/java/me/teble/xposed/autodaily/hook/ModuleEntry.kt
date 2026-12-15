@@ -24,6 +24,7 @@ import me.teble.xposed.autodaily.hook.base.clearClassCache
 import me.teble.xposed.autodaily.hook.base.hostApp
 import me.teble.xposed.autodaily.hook.base.hostAppName
 import me.teble.xposed.autodaily.hook.base.hostClassLoader
+import me.teble.xposed.autodaily.hook.base.hostClassLoaderInit
 import me.teble.xposed.autodaily.hook.base.hostContext
 import me.teble.xposed.autodaily.hook.base.hostInit
 import me.teble.xposed.autodaily.hook.base.hostPackageName
@@ -56,6 +57,7 @@ import me.teble.xposed.autodaily.utils.TaskExecutor.CORE_SERVICE_TOAST_FLAG
 import me.teble.xposed.autodaily.utils.getArtApexVersion
 import me.teble.xposed.autodaily.utils.getModulePath
 import me.teble.xposed.autodaily.utils.new
+import org.lsposed.hiddenapibypass.HiddenApiBypass
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.enums.StringMatchType
 import java.lang.reflect.Method
@@ -95,6 +97,35 @@ object ModuleEntry {
         )
     }
 
+    /**
+     * 安全兜底：若启动阶段对 LoadedApk / Tinker / BaseApplicationImpl.onCreate 的 Hook
+     * 被 AOT 内联或未能触发，在 Instrumentation.callApplicationOnCreate 前补齐宿主初始化。
+     */
+    fun ensureHostInitialized(
+        application: Application,
+        packageName: String,
+        processName: String,
+        modPath: String,
+    ) {
+        if (!QQTypeEnum.contain(packageName)) return
+        if (hostInit) return
+        if (modPath.isNotEmpty()) {
+            modulePath = modPath
+        }
+        hostPackageName = packageName
+        hostProcessName = processName
+        val appLoader = application.classLoader ?: ClassLoader.getSystemClassLoader()
+        updateHostClassLoader(appLoader)
+        Log.i("XALog", "ensureHostInitialized fallback triggered for $processName")
+        initializeHost(application)
+    }
+
+    fun onHostApplicationCreated() {
+        if (hostInit && ProcUtil.isMain) {
+            HostDaemonClient.start()
+        }
+    }
+
     private fun initializeAfterTinkerApplied(runtimeClassLoader: ClassLoader) {
         updateHostClassLoader(runtimeClassLoader)
         if (baseApplicationOnCreateHookInstalled) {
@@ -102,7 +133,7 @@ object ModuleEntry {
         }
 
         val baseApplicationClass = runtimeClassLoader.loadClass(BaseApplicationImpl)
-        val onCreate = findMethod(baseApplicationClass) {
+        val onCreate = findMethod(baseApplicationClass, findSuper = true) {
             name == "onCreate" && emptyParam
         }
         onCreate.hookBefore {
@@ -115,13 +146,13 @@ object ModuleEntry {
             initializeHost(application)
         }
         onCreate.hookAfter {
-            if (ProcUtil.isMain) HostDaemonClient.start()
+            onHostApplicationCreated()
         }
         baseApplicationOnCreateHookInstalled = true
     }
 
     private fun updateHostClassLoader(classLoader: ClassLoader) {
-        val changed = hostClassLoader !== classLoader
+        val changed = !hostClassLoaderInit || hostClassLoader !== classLoader
         hostClassLoader = classLoader
         // 先建立宿主委托，再初始化缓存、日志和进程工具，避免 R8 合并的 lambda 提前解析宿主类。
         injectClassLoader()
@@ -134,8 +165,10 @@ object ModuleEntry {
     }
 
     private fun initializeHost(application: Application) {
+        if (hostInit) return
         runCatching {
             hostApp = application
+            runCatching { HiddenApiBypass.addHiddenApiExemptions("L") }
             HookEngineManager.engine.onApplicationCreate()
             if (ProcUtil.isMain) {
                 // 初始化 MMKV。
@@ -338,8 +371,11 @@ object ModuleEntry {
         val info = needLocateClasses.associateWith { confuseInfo[it]!! }
         var locateNum = 0
         try {
-            DexKitBridge.create(hostApp.classLoader, false)?.use { bridge ->
-                bridge.batchFindClassUsingStrings {
+            val bridge = runCatching { DexKitBridge.create(hostClassLoader, false) }
+                .getOrNull()
+                ?: DexKitBridge.create(hostApp.classLoader, false)
+            bridge.use { b ->
+                b.batchFindClassUsingStrings {
                     info.forEach { (key, valueSet) ->
                         addSearchGroup(key, valueSet.toList(), StringMatchType.SimilarRegex)
                     }
