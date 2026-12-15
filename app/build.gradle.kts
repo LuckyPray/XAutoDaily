@@ -52,7 +52,7 @@ val appVerCode: Int by lazy {
     versionCode.toInt()
 }
 val buildNum: String get() = SimpleDateFormat("MMddHH", Locale.ENGLISH).format(Date())
-val appVerName: String = "3.1.0-rc10"
+val appVerName: String = "3.0.37"
 val updateLog = """
 【功能】
 - 修复 a16+ 插件加载失败的问题
