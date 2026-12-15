@@ -185,17 +185,20 @@ class QQSettingSettingActivityHook : BaseHook() {
                         .getIdentifier("qui_tuning", "drawable", hostPackageName)
                         .takeIf { it != 0 }
                         ?: context.resources.getIdentifier("qui_setting", "drawable", hostPackageName)
-                    injectRes(context.resources)
-                    injectRes()
+                    runCatching {
+                        injectRes(context.resources)
+                        injectRes()
+                    }.onFailure {
+                        LogUtil.w("设置入口注入资源失败，继续创建入口: ${it.message}")
+                    }
 
-                    val ctorArgs = arrayOf<Any?>(
-                        context,
-                        R.id.setting2Activity_settingEntryItem,
-                        "XAutoDaily",
-                        resId,
-                        "",
-                    ).copyOf(processor.constructor.parameterTypes.size)
-                    val item = processor.constructor.newInstance(*ctorArgs)
+                    val item = createSettingProcessorItem(
+                        processor = processor,
+                        context = context,
+                        itemId = R.id.setting2Activity_settingEntryItem,
+                        title = "XAutoDaily",
+                        iconResId = resId,
+                    )
 
                     val function0 = processor.onClickMethod.parameterTypes.first()
                     val unit = hostClassLoader.loadClass("kotlin.Unit").fieldValue("INSTANCE")!!
@@ -203,7 +206,11 @@ class QQSettingSettingActivityHook : BaseHook() {
                         Proxy.newProxyInstance(hostClassLoader, arrayOf(function0)) { _, method, _ ->
                             if (method.name == "invoke") {
                                 try {
-                                    val intent = Intent(context, ModuleActivity::class.java)
+                                    val intent = Intent(context, ModuleActivity::class.java).apply {
+                                        if (context !is Activity) {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    }
                                     context.startActivity(intent)
                                 } catch (e: Exception) {
                                     LogUtil.e(e)
@@ -258,33 +265,6 @@ class QQSettingSettingActivityHook : BaseHook() {
         return fallbackClass?.let(::buildSettingProcessorInfo)
     }
 
-    private fun createSettingGroup(groupClass: Class<*>, items: List<Any>): Any {
-        runCatching {
-            val markerClass = hostClassLoader.loadClass("kotlin.jvm.internal.DefaultConstructorMarker")
-            val ctor = groupClass.getConstructor(
-                JavaList::class.java,
-                CharSequence::class.java,
-                CharSequence::class.java,
-                Int::class.javaPrimitiveType,
-                markerClass,
-            )
-            return ctor.newInstance(items, null, null, 6, null)
-        }
-        val fallbackCtor = groupClass.declaredConstructors
-            .filter { ctor ->
-                val params = ctor.parameterTypes
-                params.isNotEmpty() &&
-                    JavaList::class.java.isAssignableFrom(params[0]) &&
-                    params.drop(1).all { !it.isPrimitive }
-            }
-            .minByOrNull { it.parameterTypes.size }
-            ?: throw NoSuchMethodException("No compatible setting group constructor in ${groupClass.name}")
-        fallbackCtor.isAccessible = true
-        val args = arrayOfNulls<Any?>(fallbackCtor.parameterTypes.size)
-        args[0] = items
-        return fallbackCtor.newInstance(*args)
-    }
-
     internal data class SettingProcessorInfo(
         val clazz: Class<*>,
         val constructor: java.lang.reflect.Constructor<*>,
@@ -292,6 +272,83 @@ class QQSettingSettingActivityHook : BaseHook() {
     )
 
     internal companion object {
+
+        private const val DEFAULT_CONSTRUCTOR_MARKER = "kotlin.jvm.internal.DefaultConstructorMarker"
+
+        internal fun createSettingProcessorItem(
+            processor: SettingProcessorInfo,
+            context: Context?,
+            itemId: Int,
+            title: CharSequence,
+            iconResId: Int,
+        ): Any {
+            val params = processor.constructor.parameterTypes
+            if (isDefaultArgsProcessorConstructor(params)) {
+                val args = arrayOfNulls<Any?>(params.size)
+                args[0] = context
+                args[1] = itemId
+                args[2] = title
+                args[3] = iconResId
+                // 对齐 QQ 9.5.0 SimpleItemProcessor(processor.i) 默认参数位掩码：跳过可选 redPointPath(bit 4 = 16)。
+                args[params.size - 2] = if (params.size >= 7) 16 else 0
+                args[params.size - 1] = null
+                return processor.constructor.newInstance(*args)
+            }
+
+            if (params.size == 4) {
+                return processor.constructor.newInstance(context, itemId, title, iconResId)
+            }
+
+            // QQ 9.5.0 中 processor.i.r() 仅当第 5 个参数 redPointPath == null 时使用标准右箭头配置，
+            // 传入非空字符串会走红点分支；同时兼容旧版 QQ 可能对该参数做非空校验的情况。
+            return try {
+                processor.constructor.newInstance(context, itemId, title, iconResId, null)
+            } catch (e: java.lang.reflect.InvocationTargetException) {
+                val target = e.targetException
+                if (target is NullPointerException || target is IllegalArgumentException) {
+                    processor.constructor.newInstance(context, itemId, title, iconResId, "")
+                } else {
+                    throw e
+                }
+            }
+        }
+
+        internal fun createSettingGroup(
+            groupClass: Class<*>,
+            items: List<Any>,
+            loader: ClassLoader? = groupClass.classLoader,
+        ): Any {
+            runCatching {
+                val markerClass = (loader ?: ClassLoader.getSystemClassLoader())
+                    .loadClass(DEFAULT_CONSTRUCTOR_MARKER)
+                val ctor = groupClass.getConstructor(
+                    JavaList::class.java,
+                    CharSequence::class.java,
+                    CharSequence::class.java,
+                    Int::class.javaPrimitiveType,
+                    markerClass,
+                )
+                return ctor.newInstance(items, null, null, 6, null)
+            }
+            val fallbackCtor = groupClass.declaredConstructors
+                .filter { ctor ->
+                    val params = ctor.parameterTypes
+                    params.isNotEmpty() &&
+                        JavaList::class.java.isAssignableFrom(params[0]) &&
+                        params.drop(1).all { !it.isPrimitive }
+                }
+                .minByOrNull { it.parameterTypes.size }
+                ?: throw NoSuchMethodException("No compatible setting group constructor in ${groupClass.name}")
+            fallbackCtor.isAccessible = true
+            val args = arrayOfNulls<Any?>(fallbackCtor.parameterTypes.size)
+            args[0] = items
+            for (i in 1 until fallbackCtor.parameterTypes.size) {
+                if (CharSequence::class.java.isAssignableFrom(fallbackCtor.parameterTypes[i])) {
+                    args[i] = ""
+                }
+            }
+            return fallbackCtor.newInstance(*args)
+        }
 
         internal fun inferSettingProvidersFromFragment(mainFragmentClass: Class<*>): List<Class<*>> {
             val nonStaticTypes = mainFragmentClass.declaredFields
@@ -321,6 +378,7 @@ class QQSettingSettingActivityHook : BaseHook() {
             while (current != null && current != Any::class.java) {
                 val candidates = current.declaredMethods.filter {
                     !it.isSynthetic && !it.isBridge &&
+                        !java.lang.reflect.Modifier.isAbstract(it.modifiers) &&
                         it.parameterTypes.size == 1 &&
                         it.parameterTypes[0] == Context::class.java &&
                         JavaList::class.java.isAssignableFrom(it.returnType)
@@ -374,6 +432,8 @@ class QQSettingSettingActivityHook : BaseHook() {
                     t[2] == CharSequence::class.java &&
                     t[3] == Int::class.javaPrimitiveType &&
                     (t.size == 4 || t[4] == String::class.java)
+            } ?: processorClass.declaredConstructors.firstOrNull { c ->
+                isDefaultArgsProcessorConstructor(c.parameterTypes)
             } ?: return null
 
             var onClick: java.lang.reflect.Method? = null
@@ -394,6 +454,16 @@ class QQSettingSettingActivityHook : BaseHook() {
             ctor.isAccessible = true
             onClick.isAccessible = true
             return SettingProcessorInfo(processorClass, ctor, onClick)
+        }
+
+        private fun isDefaultArgsProcessorConstructor(params: Array<Class<*>>): Boolean {
+            return params.size >= 6 &&
+                params[0] == Context::class.java &&
+                params[1] == Int::class.javaPrimitiveType &&
+                params[2] == CharSequence::class.java &&
+                params[3] == Int::class.javaPrimitiveType &&
+                params[params.size - 2] == Int::class.javaPrimitiveType &&
+                params[params.size - 1].name == DEFAULT_CONSTRUCTOR_MARKER
         }
     }
 }
