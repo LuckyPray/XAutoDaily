@@ -2,5 +2,5 @@ id=zygisk_xautodaily
 name=Zygisk XAutoDaily
 version=@VERSION@
 versionCode=@VERSION_CODE@
-author=teble
+author=韵の祈, HdShare, NkBe
 description=XAutoDaily — 基于 QQ/TIM 的全自动签到模块 Zygisk 注入模式，无需 Xposed 框架。
