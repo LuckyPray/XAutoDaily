@@ -64,6 +64,7 @@ jobs:
           import hashlib
           import pathlib
           import re
+          import struct
           import subprocess
           import tempfile
           import zipfile
@@ -71,24 +72,14 @@ jobs:
           expected_entries = {
               "module.prop",
               "customize.sh",
-              "post-fs-data.sh",
-              "hotinstall.sh",
-              "payload.sh",
-              "uninstall.sh",
               "META-INF/com/google/android/update-binary",
               "META-INF/com/google/android/updater-script",
               "zygisk/arm64-v8a.so",
-              "main.apk",
-              "payload.sha256",
-              "injector.sha256",
+              "xautodaily.apk",
           }
           lf_entries = [
               "module.prop",
               "customize.sh",
-              "post-fs-data.sh",
-              "hotinstall.sh",
-              "payload.sh",
-              "uninstall.sh",
               "META-INF/com/google/android/update-binary",
               "META-INF/com/google/android/updater-script",
           ]
@@ -102,18 +93,30 @@ jobs:
               print(f"=== Inspecting Zygisk ZIP: {zip_path} ===")
               with zipfile.ZipFile(zip_path, "r") as zf:
                   names = set(zf.namelist())
-                  missing = expected_entries - names
-                  assert not missing, f"Missing entries in {zip_path}: {missing}"
+                  assert names == expected_entries, (
+                      f"Unexpected entries in {zip_path}: missing={expected_entries - names}, extra={names - expected_entries}"
+                  )
+                  assert not any(n.startswith("system/") for n in names), f"Mount directory leaked into {zip_path}"
                   for lf_name in lf_entries:
                       assert b"\r\n" not in zf.read(lf_name), f"CRLF in {lf_name} inside {zip_path}"
 
                   so_bytes = zf.read("zygisk/arm64-v8a.so")
-                  inj_sha_expected = zf.read("injector.sha256").decode("ascii").strip()
-                  inj_sha_actual = hashlib.sha256(so_bytes).hexdigest()
-                  assert inj_sha_actual == inj_sha_expected, f"injector.sha256 mismatch in {zip_path}"
+                  apk_bytes = zf.read("xautodaily.apk")
 
-                  ids = re.findall(rb"XA_INJECTOR_ID_V1=[0-9a-f]{64}", so_bytes)
-                  assert len(ids) == 1, f"Expected 1 injector ID in {zip_path}, found {len(ids)}"
+                  assert b"XAD_SEAL_SLOT_V1" not in so_bytes, f"Unsealed slot left in {zip_path}"
+                  bound_magic = b"XAD_SEAL_BOUNDV1"
+                  assert so_bytes.count(bound_magic) == 1, (
+                      f"Expected exactly 1 bound seal in {zip_path}, found {so_bytes.count(bound_magic)}"
+                  )
+                  seal_off = so_bytes.index(bound_magic)
+                  assert seal_off + 64 <= len(so_bytes), f"Truncated seal in {zip_path}"
+                  ver, flags, apk_size = struct.unpack_from("<IIQ", so_bytes, seal_off + 16)
+                  assert (ver, flags, apk_size) == (1, 1, len(apk_bytes)), (
+                      f"Seal metadata mismatch in {zip_path}: {(ver, flags, apk_size)} vs len={len(apk_bytes)}"
+                  )
+                  expected_sha = hashlib.sha256(apk_bytes).digest()
+                  actual_sha = so_bytes[seal_off + 32 : seal_off + 64]
+                  assert actual_sha == expected_sha, f"Seal SHA-256 mismatch in {zip_path}"
 
                   with tempfile.NamedTemporaryFile(suffix=".so") as tmp:
                       tmp.write(so_bytes)
@@ -121,28 +124,23 @@ jobs:
                       hdr = subprocess.check_output(["readelf", "-h", tmp.name], text=True)
                       assert "AArch64" in hdr, f"Not AArch64 ELF in {zip_path}"
 
-                  apk_bytes = zf.read("main.apk")
-                  pay_sha_expected = zf.read("payload.sha256").decode("ascii").strip()
-                  pay_sha_actual = hashlib.sha256(apk_bytes).hexdigest()
-                  assert pay_sha_actual == pay_sha_expected, f"payload.sha256 mismatch in {zip_path}"
-
                   with tempfile.NamedTemporaryFile(suffix=".apk") as tmp_apk:
                       tmp_apk.write(apk_bytes)
                       tmp_apk.flush()
                       with zipfile.ZipFile(tmp_apk.name, "r") as azf:
                           apk_names = set(azf.namelist())
                           dex_files = [n for n in apk_names if re.match(r"^classes\d*\.dex$", n)]
-                          assert dex_files, f"No dex files in main.apk ({zip_path})"
+                          assert dex_files, f"No dex files in xautodaily.apk ({zip_path})"
                           so_files = sorted(n for n in apk_names if n.endswith(".so"))
                           assert so_files == ["lib/arm64-v8a/libxa_native.so"], (
-                              f"Unexpected .so files in main.apk ({zip_path}): {so_files}"
+                              f"Unexpected .so files in xautodaily.apk ({zip_path}): {so_files}"
                           )
                           assert "assets/xposed_init" not in apk_names
                           assert azf.getinfo("resources.arsc").compress_type == zipfile.ZIP_STORED, (
-                              f"resources.arsc must remain uncompressed in main.apk ({zip_path})"
+                              f"resources.arsc must remain uncompressed in xautodaily.apk ({zip_path})"
                           )
                           assert azf.getinfo("classes.dex").compress_type == zipfile.ZIP_DEFLATED, (
-                              f"classes.dex should be compressed in main.apk ({zip_path})"
+                              f"classes.dex should be compressed in xautodaily.apk ({zip_path})"
                           )
 
           apks = sorted(glob.glob("app/build/outputs/apk/xposed/debug/*.apk")) + sorted(

@@ -5,11 +5,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
 #include "zygisk/logging/log.h"
+#include "zygisk/sha256.h"
 
 namespace xa::zygisk {
 
@@ -23,13 +25,20 @@ bool ensure_dir(const std::string &path) {
     return true;
 }
 
-bool copy_fd_to_path(int src_fd, const std::string &dst_path, uint64_t max_bytes) {
+bool copy_fd_to_path_verified(int src_fd, const std::string &dst_path, const PayloadSeal &seal) {
     if (src_fd < 0) return false;
 
     struct stat st{};
-    if (fstat(src_fd, &st) != 0 || (st.st_mode & S_IFMT) != S_IFREG || st.st_size <= 0 ||
-        static_cast<uint64_t>(st.st_size) > max_bytes) {
-        LOGE("copy_fd_to_path: invalid source (size=%lld)", static_cast<long long>(st.st_size));
+    if (fstat(src_fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        static_cast<uint64_t>(st.st_size) != seal.apk_size) {
+        LOGE("copy_fd_to_path_verified: invalid source (size=%lld expected=%llu)",
+             static_cast<long long>(st.st_size),
+             static_cast<unsigned long long>(seal.apk_size));
+        return false;
+    }
+
+    if (lseek(src_fd, 0, SEEK_SET) != 0) {
+        LOGE("copy_fd_to_path_verified: lseek failed (errno=%d)", errno);
         return false;
     }
 
@@ -39,115 +48,97 @@ bool copy_fd_to_path(int src_fd, const std::string &dst_path, uint64_t max_bytes
     int dst_fd = open(tmp_path.c_str(),
                       O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (dst_fd < 0) {
-        LOGE("copy_fd_to_path: cannot create %s (errno=%d)", tmp_path.c_str(), errno);
-        return false;
-    }
-
-    if (lseek(src_fd, 0, SEEK_SET) < 0) {
-        close(dst_fd);
-        unlink(tmp_path.c_str());
-        LOGE("copy_fd_to_path: lseek failed (errno=%d)", errno);
+        LOGE("copy_fd_to_path_verified: cannot create %s (errno=%d)", tmp_path.c_str(), errno);
         return false;
     }
 
     uint8_t buf[65536];
+    uint8_t header[4] = {};
+    size_t header_len = 0;
+    uint64_t total = 0;
+    Sha256 hasher;
     bool ok = true;
-    ssize_t n;
-    while ((n = read(src_fd, buf, sizeof(buf))) > 0) {
-        ssize_t w = write(dst_fd, buf, static_cast<size_t>(n));
-        if (w != n) {
+
+    while (true) {
+        ssize_t n = read(src_fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
             ok = false;
             break;
         }
-    }
-    if (n < 0) ok = false;
+        if (n == 0) break;
 
-    fsync(dst_fd);
+        auto chunk = static_cast<size_t>(n);
+        if (total > seal.apk_size || static_cast<uint64_t>(chunk) > seal.apk_size - total) {
+            ok = false;
+            break;
+        }
+        if (header_len < sizeof(header)) {
+            size_t take = std::min(sizeof(header) - header_len, chunk);
+            for (size_t i = 0; i < take; ++i) {
+                header[header_len + i] = buf[i];
+            }
+            header_len += take;
+        }
+        hasher.update(buf, chunk);
+        total += static_cast<uint64_t>(chunk);
+
+        size_t off = 0;
+        while (off < chunk) {
+            ssize_t w = write(dst_fd, buf + off, chunk - off);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                ok = false;
+                break;
+            }
+            if (w == 0) {
+                ok = false;
+                break;
+            }
+            off += static_cast<size_t>(w);
+        }
+        if (!ok) break;
+    }
+
+    if (ok) {
+        uint8_t digest[32] = {};
+        hasher.finish(digest);
+        ok = (total == seal.apk_size) &&
+             (header_len == sizeof(header) &&
+              header[0] == 0x50u && header[1] == 0x4Bu &&
+              header[2] == 0x03u && header[3] == 0x04u) &&
+             digest_equals(digest, seal.apk_sha256);
+        if (!ok) {
+            LOGE("copy_fd_to_path_verified: payload digest/magic/size check failed");
+        }
+    }
+
+    if (ok && fchmod(dst_fd, 0444) != 0) {
+        LOGE("copy_fd_to_path_verified: fchmod(0444) failed (errno=%d)", errno);
+        ok = false;
+    }
+    if (ok && fsync(dst_fd) != 0) {
+        LOGE("copy_fd_to_path_verified: fsync failed (errno=%d)", errno);
+        ok = false;
+    }
     close(dst_fd);
 
     if (!ok) {
         unlink(tmp_path.c_str());
-        LOGE("copy_fd_to_path: copy failed for %s", dst_path.c_str());
         return false;
     }
     if (rename(tmp_path.c_str(), dst_path.c_str()) != 0) {
-        unlink(tmp_path.c_str());
-        LOGE("copy_fd_to_path: rename failed for %s (errno=%d)", dst_path.c_str(), errno);
-        return false;
-    }
-    return true;
-}
-
-bool read_text_file(const std::string &path, std::string &out) {
-    out.clear();
-
-    FILE *fp = fopen(path.c_str(), "r");
-    if (fp == nullptr) return false;
-
-    char buf[4096];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
-        out.append(buf, n);
-        if (out.size() > 64 * 1024) {
-            fclose(fp);
-            out.clear();
+        chmod(dst_path.c_str(), 0600);
+        if (rename(tmp_path.c_str(), dst_path.c_str()) != 0) {
+            unlink(tmp_path.c_str());
+            LOGE("copy_fd_to_path_verified: rename failed for %s (errno=%d)", dst_path.c_str(), errno);
             return false;
         }
     }
-    bool ok = !ferror(fp);
-    fclose(fp);
-    if (!ok) {
-        out.clear();
-        return false;
-    }
-
-    while (!out.empty() && (out.back() == '\n' || out.back() == '\r' ||
-                            out.back() == ' ' || out.back() == '\t')) {
-        out.pop_back();
-    }
-
-    return !out.empty();
-}
-
-bool write_text_file_atomic(const std::string &path, const std::string &content) {
-    std::string tmp_path = path + "." + std::to_string(getpid()) + ".tmp";
-    unlink(tmp_path.c_str());
-
-    int fd = open(tmp_path.c_str(),
-                  O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0) {
-        LOGE("write_text_file_atomic: cannot create %s (errno=%d)", tmp_path.c_str(), errno);
-        return false;
-    }
-
-    bool ok = true;
-    size_t off = 0;
-    while (off < content.size()) {
-        ssize_t w = write(fd, content.data() + off, content.size() - off);
-        if (w <= 0) {
-            ok = false;
-            break;
-        }
-        off += static_cast<size_t>(w);
-    }
-
-    fsync(fd);
-    close(fd);
-
-    if (!ok) {
-        unlink(tmp_path.c_str());
-        LOGE("write_text_file_atomic: write failed for %s", path.c_str());
-        return false;
-    }
-    if (rename(tmp_path.c_str(), path.c_str()) != 0) {
-        unlink(tmp_path.c_str());
-        LOGE("write_text_file_atomic: rename failed for %s (errno=%d)", path.c_str(), errno);
-        return false;
-    }
     return true;
 }
 
-// Read the installed main.apk's DEX entries in order (classes.dex, classes2.dex, ...).
+// Read the installed xautodaily.apk's DEX entries in order (classes.dex, classes2.dex, ...).
 bool read_dex_from_apk(JNIEnv *env, const std::string &apk_path,
                        std::vector<std::vector<uint8_t>> *out) {
     if (env == nullptr || out == nullptr) return false;

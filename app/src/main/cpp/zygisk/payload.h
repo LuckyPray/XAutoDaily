@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "zygisk/payload_seal.h"
+
 namespace xa::zygisk {
 
 // Upper bound for classes*.dex entries probed inside the package APK.
@@ -15,20 +17,10 @@ constexpr size_t MAX_DEX_FILES = 256;
 // Create a directory (0700), ignoring EEXIST.
 bool ensure_dir(const std::string &path);
 
-// Copy a file from a root-companion fd received and exempted during
-// preAppSpecialize to dst_path using
-// a PID-unique temp file and atomic rename. Returns false on any failure.
-bool copy_fd_to_path(int src_fd, const std::string &dst_path, uint64_t max_bytes);
-
-// Read a small text file (a hash/version fingerprint, a few hundred bytes)
-// fully into out, trimming trailing whitespace. Returns false on I/O failure
-// or when the file is empty after trimming — an empty fingerprint can never
-// match a real one and must not be treated as "same version".
-bool read_text_file(const std::string &path, std::string &out);
-
-// Atomically write content to path via a PID-unique temp file, fsync and
-// rename, so a crash mid-write never leaves a half-written fingerprint.
-bool write_text_file_atomic(const std::string &path, const std::string &content);
+// Copy the sealed payload APK from src_fd to dst_path while verifying ZIP header,
+// exact size, and SHA-256 digest against seal, marking dst_path read-only (0444)
+// before atomic rename. Returns false on any failure.
+bool copy_fd_to_path_verified(int src_fd, const std::string &dst_path, const PayloadSeal &seal);
 
 // Read every classes*.dex entry (classes.dex, classes2.dex, ...) from the APK
 // file at apk_path into memory, in ascending numbering order, via

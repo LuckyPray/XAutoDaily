@@ -4,8 +4,9 @@ add_library(xazygisk SHARED
         zygisk_companion.cpp
         bootstrap.cpp
         payload.cpp
+        payload_seal.cpp
+        sha256.cpp
         jni_bridge.cpp
-        injector_identity.cpp
         art/art_hook.cpp
         art/art_layout.cpp
         art/art_symbols.cpp
@@ -36,6 +37,3 @@ target_link_options(xazygisk PRIVATE -Wl,--gc-sections)
 target_include_directories(xazygisk PRIVATE "${PROJECT_SOURCE_DIR}")
 find_library(zygisk-log-lib log)
 target_link_libraries(xazygisk PRIVATE ${zygisk-log-lib})
-
-include("${PROJECT_SOURCE_DIR}/cmake/InjectorIdentity.cmake")
-xa_embed_injector_identity(xazygisk)

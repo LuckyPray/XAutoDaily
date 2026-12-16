@@ -20,11 +20,12 @@ XAutoDaily 是一个兼容 QQ 大部分版本（含 NT QQ 与新版 TIM）的开
 - **系统与宿主**：Android >= 7.0；QQ >= 8.0.0、TIM（新版全功能支持，旧版可能不兼容小程序签到）
 - **步骤**：安装 `XAutoDaily_<version>.apk`，在框架中勾选模块并配置作用域为 QQ / TIM，重启宿主后在设置页点击 **XAutoDaily** 即可配置。
 
-### Zygisk 模式（无需 Xposed 框架）
+### Zygisk 模式（无需 Xposed 框架 / 无需挂载元模块）
 
 - **适用环境**：Magisk（开启 Zygisk）/ KernelSU（推荐 **NyaZygisk**，或 ZygiskNext）/ APatch
 - **系统与架构**：Android 13–17（API 33–37），`arm64-v8a`
-- **步骤**：在 Root 管理器中刷入 `XAutoDaily-zygisk-<version>.zip` 并重启设备，打开 QQ / TIM 在设置页进入 **XAutoDaily** 即可配置。
+- **适用宿主**：仅注入 **QQ**（`com.tencent.mobileqq`），TIM 用户请使用上方 Xposed 模式
+- **步骤**：在 Root 管理器中刷入 `XAutoDaily-zygisk-<version>.zip` 并重启设备，打开 QQ 在设置页进入 **XAutoDaily** 即可配置。
 
 > **注意**：切勿同时启用 Xposed 模式与 Zygisk 模式，以免重复注入冲突。
 

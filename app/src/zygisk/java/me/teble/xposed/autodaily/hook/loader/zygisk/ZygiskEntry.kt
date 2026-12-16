@@ -23,6 +23,7 @@ import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
@@ -55,7 +56,7 @@ object ZygiskEntry {
     @Keep
     fun init(processName: String, dataDir: String, apkPath: String) {
         val pkg = processName.substringBefore(':')
-        if (!QQTypeEnum.contain(pkg)) return
+        if (pkg != QQTypeEnum.QQ.packageName) return
         if (Build.VERSION.SDK_INT !in 33..37) {
             log(Log.ERROR, TAG, "Unsupported Android API ${Build.VERSION.SDK_INT}; Zygisk requires Android 13–17")
             return
@@ -108,10 +109,6 @@ object ZygiskEntry {
             }
         }
 
-        val apkFingerprint = readTrimmed(File(outDir, "main.apk.sha256"))
-        val libsFingerprint = readTrimmed(File(outDir, "libs.sha256"))
-        val libsUpToDate = apkFingerprint != null && apkFingerprint == libsFingerprint
-
         ZipFile(apkPath).use { zip ->
             val soEntries = zip.entries().asSequence()
                 .filter { entry ->
@@ -122,37 +119,32 @@ object ZygiskEntry {
                 }
                 .toList()
 
-            var allOk = true
+            val wanted = HashSet<String>(soEntries.size)
             soEntries.forEach { entry ->
                 val fileName = entry.name.substringAfterLast('/')
                 if (fileName.isEmpty() || fileName == "." || fileName == "..") {
                     log(Log.WARN, TAG, "skip invalid native library entry: ${entry.name}")
                     return@forEach
                 }
+                wanted.add(fileName)
 
                 val outFile = File(outDir, fileName)
                 try {
-                    if (!libsUpToDate || !outFile.isFile) {
+                    if (isNativeLibUpToDate(outFile, entry)) {
+                        ensureReadOnly(outFile)
+                    } else {
                         extractNativeLibrary(zip, entry, outFile)
                         ensureReadOnly(outFile)
                     }
                 } catch (t: Throwable) {
-                    allOk = false
                     log(Log.ERROR, TAG, "failed to prepare native library: ${outFile.name}", t)
                 }
             }
 
-            if (!libsUpToDate) {
-                if (allOk && apkFingerprint != null) {
-                    File(outDir, "libs.sha256").writeText(apkFingerprint)
-                }
-
-                val wanted = soEntries.mapTo(mutableSetOf()) { it.name.substringAfterLast('/') }
-                outDir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.extension == "so" && f.name !in wanted) {
-                        f.setWritable(true)
-                        f.delete()
-                    }
+            outDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.extension == "so" && f.name !in wanted) {
+                    f.setWritable(true)
+                    f.delete()
                 }
             }
         }
@@ -160,8 +152,27 @@ object ZygiskEntry {
         return outDir
     }
 
-    private fun readTrimmed(file: File): String? =
-        if (file.isFile) file.readText().trim().takeIf { it.isNotEmpty() } else null
+    private fun isNativeLibUpToDate(outFile: File, entry: ZipEntry): Boolean {
+        if (!outFile.isFile) return false
+        val expectedSize = entry.size
+        val expectedCrc = entry.crc
+        if (expectedSize < 0 || expectedCrc < 0) return false
+        if (outFile.length() != expectedSize) return false
+        return computeCrc32(outFile) == expectedCrc
+    }
+
+    private fun computeCrc32(file: File): Long {
+        val crc = CRC32()
+        val buf = ByteArray(32 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                crc.update(buf, 0, n)
+            }
+        }
+        return crc.value
+    }
 
     private fun extractNativeLibrary(
         zip: ZipFile,
@@ -171,15 +182,27 @@ object ZygiskEntry {
         val tmpFile = File(outFile.parentFile, "${outFile.name}.${Process.myPid()}.tmp")
         try {
             tmpFile.delete()
+            val crc = CRC32()
+            val buf = ByteArray(32 * 1024)
+            var totalBytes = 0L
             zip.getInputStream(entry).use { input ->
                 tmpFile.outputStream().use { output ->
-                    input.copyTo(output)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        crc.update(buf, 0, n)
+                        output.write(buf, 0, n)
+                        totalBytes += n
+                    }
                     output.flush()
                 }
             }
 
-            if (entry.size >= 0 && tmpFile.length() != entry.size) {
-                error("extracted size mismatch for ${entry.name}: expected=${entry.size}, actual=${tmpFile.length()}")
+            if (entry.size >= 0 && totalBytes != entry.size) {
+                error("extracted size mismatch for ${entry.name}: expected=${entry.size}, actual=$totalBytes")
+            }
+            if (entry.crc >= 0 && crc.value != entry.crc) {
+                error("extracted CRC32 mismatch for ${entry.name}: expected=${entry.crc}, actual=${crc.value}")
             }
 
             // Set read-only before atomic rename so concurrent host processes never observe a writable .so.

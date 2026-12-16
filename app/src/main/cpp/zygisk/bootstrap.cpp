@@ -83,9 +83,8 @@ bool bootstrap_payload(JNIEnv *env, const std::string &apk_path,
             LOGE("postAppSpecialize: failed to read dex from %s", apk_path.c_str());
             return false;
         }
-        // ZygiskEntry extracts APK libraries here before starting the module.
-        // Dependencies such as AndroidX graphics-path call System.loadLibrary()
-        // directly, so NativeLibs' absolute-path loading alone is insufficient.
+        // ZygiskEntry extracts arm64-v8a libraries here before starting the module
+        // so dependencies or explicit native loaders resolve a read-only path.
         loader = build_dex_classloader(env, dex_bufs, data_dir + "/files/.xautodaily");
     }
     if (loader == nullptr) {

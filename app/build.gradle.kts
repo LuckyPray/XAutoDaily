@@ -10,6 +10,8 @@ import groovy.json.JsonSlurper
 import org.gradle.internal.os.OperatingSystem
 import org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Paths
 import java.security.KeyStore
@@ -20,7 +22,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import java.util.Properties
-import java.util.regex.Pattern
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -429,7 +430,7 @@ androidComponents.onVariants { variant ->
     }
 }
 
-fun sha256Hex(file: File): String {
+fun sha256Bytes(file: File): ByteArray {
     val digest = MessageDigest.getInstance("SHA-256")
     file.inputStream().use { input ->
         val buf = ByteArray(8192)
@@ -439,7 +440,63 @@ fun sha256Hex(file: File): String {
             digest.update(buf, 0, read)
         }
     }
-    return digest.digest().joinToString("") { "%02x".format(it) }
+    return digest.digest()
+}
+
+fun findUniqueBytes(haystack: ByteArray, needle: ByteArray): Int {
+    var found = -1
+    val limit = haystack.size - needle.size
+    var i = 0
+    while (i <= limit) {
+        var match = true
+        for (j in needle.indices) {
+            if (haystack[i + j] != needle[j]) {
+                match = false
+                break
+            }
+        }
+        if (match) {
+            check(found < 0) { "Seal slot marker appears multiple times in injector ELF" }
+            found = i
+        }
+        i++
+    }
+    check(found >= 0) { "Seal slot marker not found in injector ELF" }
+    return found
+}
+
+fun sealZygiskInjector(soFile: File, apkFile: File): String {
+    val bytes = soFile.readBytes()
+    val slotMagic = "XAD_SEAL_SLOT_V1".toByteArray(StandardCharsets.US_ASCII)
+    val boundMagic = "XAD_SEAL_BOUNDV1".toByteArray(StandardCharsets.US_ASCII)
+    require(slotMagic.size == 16 && boundMagic.size == 16)
+
+    val offset = findUniqueBytes(bytes, slotMagic)
+    check(offset % 8 == 0) { "Seal slot is not 8-byte aligned: offset=$offset" }
+    check(offset + 64 <= bytes.size) { "Truncated seal slot at offset=$offset" }
+
+    val buf = ByteBuffer.wrap(bytes, offset, 64).slice().order(ByteOrder.LITTLE_ENDIAN)
+    buf.position(16)
+    check(buf.getInt() == 1) { "Unexpected PayloadSeal version" }
+    check(buf.getInt() == 0) { "PayloadSeal flags already set" }
+    check(buf.getLong() == 0L) { "PayloadSeal apk_size already set" }
+    val emptyHash = ByteArray(32)
+    buf.get(emptyHash)
+    check(emptyHash.all { it.toInt() == 0 }) { "PayloadSeal apk_sha256 already populated" }
+
+    val apkSize = apkFile.length()
+    check(apkSize > 0L) { "Empty Zygisk payload APK: ${apkFile.absolutePath}" }
+    val apkDigest = sha256Bytes(apkFile)
+    check(apkDigest.size == 32)
+
+    buf.position(0)
+    buf.put(boundMagic)
+    buf.putInt(1)
+    buf.putInt(1)
+    buf.putLong(apkSize)
+    buf.put(apkDigest)
+    soFile.writeBytes(bytes)
+    return apkDigest.joinToString("") { "%02x".format(it) }
 }
 
 fun findZygiskSo(buildDir: File, buildType: String): File {
@@ -481,7 +538,7 @@ androidComponents.onVariants(androidComponents.selector().withFlavor("loader" to
     val buildType = checkNotNull(variant.buildType)
     val typeName = buildType.replaceFirstChar { it.uppercaseChar() }
     // payload.cpp 通过 ZipFile.getInputStream 读取 DEX，ZygiskEntry 通过 ZipFile 解压 SO，
-    // AGP 默认已保证 resources.arsc 不压缩以兼容 AssetManager，显式压缩 DEX 以减小 main.apk 体积。
+    // AGP 默认已保证 resources.arsc 不压缩以兼容 AssetManager，显式压缩 DEX 以减小 xautodaily.apk 体积。
     variant.packaging.dex.useLegacyPackaging.set(true)
 
     val payloadDirectory = layout.buildDirectory.dir("intermediates/zygiskPayload/$buildType")
@@ -534,20 +591,14 @@ androidComponents.onVariants(androidComponents.selector().withFlavor("loader" to
                 commandLine(llvmStrip.absolutePath, "-o", strippedSo.absolutePath, rawSo.absolutePath)
             }.result.get().assertNormalExitValue()
 
-            val binaryIso = strippedSo.readBytes().toString(StandardCharsets.ISO_8859_1)
-            val identityMatcher = Pattern.compile("XA_INJECTOR_ID_V1=[0-9a-f]{64}").matcher(binaryIso)
-            check(identityMatcher.find()) { "Injector has no embedded XA_INJECTOR_ID_V1 identity" }
-            val identityValue = identityMatcher.group()
-            check(!identityMatcher.find()) { "Injector has multiple XA_INJECTOR_ID_V1 identities" }
-            logger.lifecycle("Zygisk injector: {}", identityValue)
-
             val payloadApk = payloadDirectory.get().asFile.walkTopDown()
                 .firstOrNull { it.isFile && it.extension == "apk" }
                 ?: error("Zygisk payload APK missing under ${payloadDirectory.get().asFile.absolutePath}")
-            payloadApk.copyTo(File(outDir, "main.apk"), overwrite = true)
+            val stagedApk = File(outDir, "xautodaily.apk")
+            payloadApk.copyTo(stagedApk, overwrite = true)
 
-            File(outDir, "payload.sha256").writeText(sha256Hex(payloadApk), StandardCharsets.US_ASCII)
-            File(outDir, "injector.sha256").writeText(sha256Hex(strippedSo), StandardCharsets.US_ASCII)
+            val sealHex = sealZygiskInjector(strippedSo, stagedApk)
+            logger.lifecycle("Zygisk sealed: xautodaily.apk={} bytes, sha256={}", stagedApk.length(), sealHex)
         }
     }
 

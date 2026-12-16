@@ -1,40 +1,41 @@
 #pragma once
 
-#include <sys/types.h>
-
-#include <cstddef>
 #include <cstdint>
-#include <span>
 #include <string>
-#include <vector>
 
 namespace xa::zygisk {
 
-constexpr uint64_t APK_MAX_BYTES = 256ULL * 1024 * 1024;
+constexpr uint32_t COMPANION_MAGIC = 0x58445A32u;  // "XDZ2"
+constexpr uint32_t COMPANION_VERSION = 2u;
 
-enum class InjectionTarget : uint32_t { QQ = 1, TIM = 2 };
-
-struct InjectionState {
-    bool module_disabled = false;
-    bool scope_disabled = false;
-    bool debug_logs = false;
-    std::vector<uint8_t> disabled_hooks;
-    std::string payload_hash;
-    int apk_fd = -1;  // Owned by the caller after a successful request.
-    uint32_t error_stage = 0;
+enum class ProcessRole : uint32_t {
+    PAYLOAD = 1,
+    MSF = 2,
 };
 
-struct CompanionPaths {
+enum class CompanionStatus : uint32_t {
+    OK = 0,
+    DISABLED = 1,
+    INVALID_REQUEST = 2,
+    SEAL_UNBOUND = 3,
+    CONFIG_ERROR = 4,
+    PAYLOAD_MISSING = 5,
+    PAYLOAD_INVALID = 6,
+};
+
+struct CompanionConfig {
     std::string module_dir = "/data/adb/modules/zygisk_xautodaily";
-    std::string data_dir = "/data/adb/xautodaily";
 };
 
-// The socket is borrowed. Neither function closes it. Requests contain only a
-// whitelisted host and Android UID; filesystem paths never come from the client.
-bool request_injection_state(int socket, InjectionTarget target, uid_t uid,
-                             size_t hook_count, InjectionState &out);
-bool handle_companion_request(int socket, std::span<const char *const> hook_ids,
-                              const CompanionPaths &paths = {});
-const char *companion_stage_name(uint32_t stage);
+struct CompanionReply {
+    CompanionStatus status = CompanionStatus::CONFIG_ERROR;
+    int32_t sys_errno = 0;
+    int apk_fd = -1;  // Owned by the caller when status == OK && role == PAYLOAD.
+};
+
+// The socket is borrowed. Neither function closes it.
+bool handle_companion_request(int socket, const CompanionConfig &config = {});
+bool request_companion(int socket, ProcessRole role, CompanionReply &out);
+const char *companion_status_name(CompanionStatus status);
 
 }  // namespace xa::zygisk
