@@ -133,9 +133,17 @@ jobs:
                           apk_names = set(azf.namelist())
                           dex_files = [n for n in apk_names if re.match(r"^classes\d*\.dex$", n)]
                           assert dex_files, f"No dex files in main.apk ({zip_path})"
-                          assert "lib/arm64-v8a/libxa_native.so" in apk_names
-                          assert not any("libxazygisk.so" in n for n in apk_names)
+                          so_files = sorted(n for n in apk_names if n.endswith(".so"))
+                          assert so_files == ["lib/arm64-v8a/libxa_native.so"], (
+                              f"Unexpected .so files in main.apk ({zip_path}): {so_files}"
+                          )
                           assert "assets/xposed_init" not in apk_names
+                          assert azf.getinfo("resources.arsc").compress_type == zipfile.ZIP_STORED, (
+                              f"resources.arsc must remain uncompressed in main.apk ({zip_path})"
+                          )
+                          assert azf.getinfo("classes.dex").compress_type == zipfile.ZIP_DEFLATED, (
+                              f"classes.dex should be compressed in main.apk ({zip_path})"
+                          )
 
           apks = sorted(glob.glob("app/build/outputs/apk/xposed/debug/*.apk")) + sorted(
               glob.glob("app/release/XAutoDaily_*.apk")
@@ -146,8 +154,12 @@ jobs:
               with zipfile.ZipFile(apk_path, "r") as azf:
                   apk_names = set(azf.namelist())
                   assert "assets/xposed_init" in apk_names, f"Missing xposed_init in {apk_path}"
-                  assert "lib/arm64-v8a/libxa_native.so" in apk_names, f"Missing libxa_native.so in {apk_path}"
-                  assert not any("libxazygisk.so" in n for n in apk_names), f"libxazygisk.so leaked into {apk_path}"
+                  so_files = sorted(n for n in apk_names if n.endswith(".so"))
+                  assert so_files == [
+                      "lib/arm64-v8a/libxa_native.so",
+                      "lib/armeabi-v7a/libxa_native.so",
+                      "lib/x86_64/libxa_native.so",
+                  ], f"Unexpected .so files in {apk_path}: {so_files}"
 
           print("ALL_CI_ARTIFACTS_VERIFIED")
           PY

@@ -127,16 +127,22 @@ android {
         create("xposed") {
             dimension = "loader"
             isDefault = true
+            ndk {
+                abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+            }
             externalNativeBuild {
                 cmake {
                     targets("xa_native")
-                    abiFilters("armeabi-v7a", "arm64-v8a")
+                    abiFilters("armeabi-v7a", "arm64-v8a", "x86_64")
                     arguments += "-DXA_BUILD_ZYGISK=OFF"
                 }
             }
         }
         create("zygisk") {
             dimension = "loader"
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
             externalNativeBuild {
                 cmake {
                     targets("xa_native", "xazygisk")
@@ -271,7 +277,15 @@ android {
         resources {
             excludes += arrayOf("**")
         }
-        jniLibs.excludes += arrayOf("lib/**/liblog.so", "lib/**/libz.so", "**/libxazygisk.so")
+        jniLibs {
+            useLegacyPackaging = true
+            excludes += arrayOf(
+                "lib/**/liblog.so",
+                "lib/**/libz.so",
+                "**/libxazygisk.so",
+                "**/libandroidx.graphics.path.so",
+            )
+        }
     }
 }
 
@@ -466,8 +480,9 @@ androidComponents.onVariants(androidComponents.selector().withFlavor("loader" to
     val capitalized = variant.name.replaceFirstChar { it.uppercaseChar() }
     val buildType = checkNotNull(variant.buildType)
     val typeName = buildType.replaceFirstChar { it.uppercaseChar() }
-    variant.packaging.dex.useLegacyPackaging.set(false)
-    variant.androidResources.noCompress.add("")
+    // payload.cpp 通过 ZipFile.getInputStream 读取 DEX，ZygiskEntry 通过 ZipFile 解压 SO，
+    // AGP 默认已保证 resources.arsc 不压缩以兼容 AssetManager，显式压缩 DEX 以减小 main.apk 体积。
+    variant.packaging.dex.useLegacyPackaging.set(true)
 
     val payloadDirectory = layout.buildDirectory.dir("intermediates/zygiskPayload/$buildType")
     afterEvaluate {
