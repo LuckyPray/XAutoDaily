@@ -100,7 +100,7 @@ object ZygiskEntry {
     }
 
     private fun prepareNativeLibs(apkPath: String, dataDir: String): File {
-        val outDir = File(dataDir, "files/.xautodaily").apply {
+        val outDir = File(dataDir, "files/xa_zygisk").apply {
             if (!exists() && !mkdirs()) {
                 error("failed to create native library directory: $absolutePath")
             }
@@ -115,7 +115,7 @@ object ZygiskEntry {
                     !entry.isDirectory &&
                         entry.name.startsWith("lib/arm64-v8a/") &&
                         entry.name.endsWith(".so") &&
-                        !entry.name.endsWith("/libxazygisk.so")
+                        !entry.name.endsWith("/libxa_zygisk.so")
                 }
                 .toList()
 

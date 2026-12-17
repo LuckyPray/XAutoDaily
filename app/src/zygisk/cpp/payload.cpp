@@ -1,4 +1,4 @@
-#include "zygisk/payload.h"
+#include "payload.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -10,8 +10,8 @@
 #include <cstring>
 #include <vector>
 
-#include "zygisk/logging/log.h"
-#include "zygisk/sha256.h"
+#include "logging/log.h"
+#include "sha256.h"
 
 namespace xa::zygisk {
 

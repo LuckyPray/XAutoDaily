@@ -1,8 +1,8 @@
-#include "zygisk/art/art_hook.h"
-#include "zygisk/art/art_runtime.h"
+#include "art/art_hook.h"
+#include "art/art_runtime.h"
 #include <cstdint>
 #include <vector>
-#include "zygisk/logging/log.h"
+#include "logging/log.h"
 
 namespace xa::zygisk {
 namespace art_detail {

@@ -1,9 +1,9 @@
-#include "zygisk/plt/plt_hook.h"
+#include "plt/plt_hook.h"
 
 #include <cstdio>
 #include <cstring>
 
-#include "zygisk/logging/log.h"
+#include "logging/log.h"
 
 namespace xa::zygisk {
 namespace {

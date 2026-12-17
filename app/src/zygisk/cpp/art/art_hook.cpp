@@ -1,9 +1,9 @@
-#include "zygisk/art/art_hook.h"
-#include "zygisk/art/art_memory.h"
-#include "zygisk/art/art_runtime.h"
-#include "zygisk/art/trampoline.h"
-#include "zygisk/logging/log.h"
-#include "zygisk/android_support.h"
+#include "art/art_hook.h"
+#include "art/art_memory.h"
+#include "art/art_runtime.h"
+#include "art/trampoline.h"
+#include "logging/log.h"
+#include "android_support.h"
 #include <android/api-level.h>
 #include <mutex>
 #include <unistd.h>

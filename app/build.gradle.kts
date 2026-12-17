@@ -146,7 +146,7 @@ android {
             }
             externalNativeBuild {
                 cmake {
-                    targets("xa_native", "xazygisk")
+                    targets("xa_native", "xa_zygisk")
                     abiFilters("arm64-v8a")
                     arguments += "-DXA_BUILD_ZYGISK=ON"
                 }
@@ -283,7 +283,7 @@ android {
             excludes += arrayOf(
                 "lib/**/liblog.so",
                 "lib/**/libz.so",
-                "**/libxazygisk.so",
+                "**/libxa_zygisk.so",
                 "**/libandroidx.graphics.path.so",
             )
         }
@@ -502,8 +502,8 @@ fun sealZygiskInjector(soFile: File, apkFile: File): String {
 fun findZygiskSo(buildDir: File, buildType: String): File {
     val capitalizedType = buildType.replaceFirstChar { it.uppercaseChar() }
     val candidates = listOf(
-        File(buildDir, "intermediates/cmake/zygisk$capitalizedType/obj/arm64-v8a/libxazygisk.so"),
-        File(buildDir, "intermediates/cmake/zygisk$buildType/obj/arm64-v8a/libxazygisk.so"),
+        File(buildDir, "intermediates/cmake/zygisk$capitalizedType/obj/arm64-v8a/libxa_zygisk.so"),
+        File(buildDir, "intermediates/cmake/zygisk$buildType/obj/arm64-v8a/libxa_zygisk.so"),
     )
     candidates.firstOrNull { it.isFile }?.let { return it }
 
@@ -513,7 +513,7 @@ fun findZygiskSo(buildDir: File, buildType: String): File {
         val found = cxxDir.walkTopDown()
             .filter {
                 it.isFile &&
-                    it.name == "libxazygisk.so" &&
+                    it.name == "libxa_zygisk.so" &&
                     it.parentFile?.name == "arm64-v8a" &&
                     it.absolutePath.contains("obj")
             }
@@ -522,7 +522,7 @@ fun findZygiskSo(buildDir: File, buildType: String): File {
         found.firstOrNull { it.absolutePath.contains(typeFilter, ignoreCase = true) }?.let { return it }
         found.firstOrNull()?.let { return it }
     }
-    error("libxazygisk.so not found for buildType=$buildType under ${buildDir.absolutePath}")
+    error("libxa_zygisk.so not found for buildType=$buildType under ${buildDir.absolutePath}")
 }
 
 val osName = System.getProperty("os.name").lowercase(Locale.ENGLISH)
@@ -561,7 +561,7 @@ androidComponents.onVariants(androidComponents.selector().withFlavor("loader" to
         inputs.property("versionName", appVerName)
         inputs.property("versionCode", appVerCode)
         inputs.file(
-            layout.buildDirectory.file("intermediates/cmake/${variant.name}/obj/arm64-v8a/libxazygisk.so"),
+            layout.buildDirectory.file("intermediates/cmake/${variant.name}/obj/arm64-v8a/libxa_zygisk.so"),
         ).withPathSensitivity(PathSensitivity.NAME_ONLY)
         outputs.dir(stagedDirProvider)
         doLast {

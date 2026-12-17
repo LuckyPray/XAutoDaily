@@ -30,8 +30,9 @@ add_library(
         ../../../../dexkit/DexKit/dexkit/src/main/cpp/native-bridge.cpp
 )
 
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../../../openssl/include)
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(xa_native PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../../openssl/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 find_library(log-lib log)
 
@@ -45,5 +46,5 @@ target_link_libraries(xa_native
 
 option(XA_BUILD_ZYGISK "Build native Zygisk injector" OFF)
 if(XA_BUILD_ZYGISK)
-    add_subdirectory(zygisk)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../zygisk/cpp" "${CMAKE_CURRENT_BINARY_DIR}/xa_zygisk")
 endif()

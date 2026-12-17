@@ -1,6 +1,6 @@
-#include "zygisk/art/art_runtime.h"
-#include "zygisk/art/art_memory.h"
-#include "zygisk/logging/log.h"
+#include "art/art_runtime.h"
+#include "art/art_memory.h"
+#include "logging/log.h"
 #include <cstring>
 
 namespace xa::zygisk::art_detail {

@@ -1,13 +1,13 @@
-#include "zygisk/jni_bridge.h"
+#include "jni_bridge.h"
 
 #include <android/log.h>
 
 #include <string>
 
-#include "zygisk/art/art_hook.h"
-#include "zygisk/logging/log.h"
-#include "zygisk/logging/log_file.h"
-#include "zygisk/payload.h"
+#include "art/art_hook.h"
+#include "logging/log.h"
+#include "logging/log_file.h"
+#include "payload.h"
 
 namespace xa::zygisk {
 

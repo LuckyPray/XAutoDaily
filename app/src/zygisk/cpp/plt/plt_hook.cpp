@@ -13,11 +13,11 @@
 #include <string>
 #include <vector>
 
-#include "zygisk/art/art_memory.h"
-#include "zygisk/logging/log.h"
-#include "zygisk/logging/log_file.h"
-#include "zygisk/plt/plt_hook.h"
-#include "zygisk/plt/plt_elf.h"
+#include "art/art_memory.h"
+#include "logging/log.h"
+#include "logging/log_file.h"
+#include "plt/plt_hook.h"
+#include "plt/plt_elf.h"
 
 namespace xa::zygisk {
 

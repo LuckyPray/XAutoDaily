@@ -1,5 +1,5 @@
-#include "zygisk/art/art_runtime.h"
-#include "zygisk/art/art_memory.h"
+#include "art/art_runtime.h"
+#include "art/art_memory.h"
 #include <algorithm>
 #include <cstring>
 namespace xa::zygisk::art_detail {

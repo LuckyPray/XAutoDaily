@@ -1,4 +1,4 @@
-#include "zygisk/plt/plt_elf.h"
+#include "plt/plt_elf.h"
 
 #include <algorithm>
 #include <cstring>

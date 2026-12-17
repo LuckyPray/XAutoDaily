@@ -1,4 +1,4 @@
-#include "zygisk/payload_seal.h"
+#include "payload_seal.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 
-#include "zygisk/sha256.h"
+#include "sha256.h"
 
 namespace xa::zygisk {
 namespace {

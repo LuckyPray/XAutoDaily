@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "zygisk/payload_seal.h"
+#include "payload_seal.h"
 
 namespace xa::zygisk {
 

@@ -1,4 +1,4 @@
-#include "zygisk/art/elf_util.h"
+#include "art/elf_util.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -9,7 +9,7 @@
 #include <cstring>
 #include <vector>
 
-#include "zygisk/logging/log.h"
+#include "logging/log.h"
 
 namespace xa::zygisk {
 namespace {

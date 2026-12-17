@@ -3,7 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include "zygisk/art/elf_util.h"
+#include "art/elf_util.h"
 
 namespace xa::zygisk::art_detail {
 class MemoryMapSnapshot;

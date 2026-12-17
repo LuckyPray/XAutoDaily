@@ -11,15 +11,15 @@
 #include <string_view>
 #include <utility>
 
-#include "zygisk/api/zygisk.hpp"
-#include "zygisk/android_support.h"
-#include "zygisk/bootstrap.h"
-#include "zygisk/logging/log.h"
-#include "zygisk/logging/log_file.h"
-#include "zygisk/payload.h"
-#include "zygisk/payload_seal.h"
-#include "zygisk/plt/plt_hook.h"
-#include "zygisk/zygisk_companion.h"
+#include "api/zygisk.hpp"
+#include "android_support.h"
+#include "bootstrap.h"
+#include "logging/log.h"
+#include "logging/log_file.h"
+#include "payload.h"
+#include "payload_seal.h"
+#include "plt/plt_hook.h"
+#include "zygisk_companion.h"
 
 namespace xa::zygisk {
 namespace {
@@ -197,7 +197,7 @@ public:
         }
 
         std::string files_dir = data_dir_ + "/files";
-        std::string target_dir = files_dir + "/.xautodaily";
+        std::string target_dir = files_dir + "/xa_zygisk";
         if (!ensure_dir(files_dir) || !ensure_dir(target_dir)) {
             if (apk_fd >= 0) close(apk_fd);
             return;

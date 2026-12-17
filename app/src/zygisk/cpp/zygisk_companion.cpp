@@ -1,4 +1,4 @@
-#include "zygisk/zygisk_companion.h"
+#include "zygisk_companion.h"
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -16,8 +16,8 @@
 #include <cstring>
 #include <mutex>
 
-#include "zygisk/payload_seal.h"
-#include "zygisk/sha256.h"
+#include "payload_seal.h"
+#include "sha256.h"
 
 namespace xa::zygisk {
 namespace {

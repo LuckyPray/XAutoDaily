@@ -1,14 +1,14 @@
-#include "zygisk/art/art_memory.h"
-#include "zygisk/art/trampoline.h"
+#include "art/art_memory.h"
+#include "art/trampoline.h"
 #include <mutex>
 #include <unordered_map>
-#include "zygisk/art/art_hook.h"
-#include "zygisk/art/art_runtime.h"
-#include "zygisk/art/art_quick_redirect.h"
+#include "art/art_hook.h"
+#include "art/art_runtime.h"
+#include "art/art_quick_redirect.h"
 #include <array>
 #include <cstring>
 #include <vector>
-#include "zygisk/logging/log.h"
+#include "logging/log.h"
 namespace xa::zygisk {
 using namespace art_detail;
 

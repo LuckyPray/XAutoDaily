@@ -1,5 +1,5 @@
 # Zygisk injector only; excluded from the installable APK's lib/ directory.
-add_library(xazygisk SHARED
+add_library(xa_zygisk SHARED
         zygisk_entry.cpp
         zygisk_companion.cpp
         bootstrap.cpp
@@ -20,12 +20,12 @@ add_library(xazygisk SHARED
         plt/default_plt_hooks.cpp
         logging/log_file.cpp)
 
-target_compile_features(xazygisk PRIVATE cxx_std_20)
-set_target_properties(xazygisk PROPERTIES
+target_compile_features(xa_zygisk PRIVATE cxx_std_20)
+set_target_properties(xa_zygisk PROPERTIES
         CXX_STANDARD 20
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF)
-target_compile_options(xazygisk PRIVATE
+target_compile_options(xa_zygisk PRIVATE
         -fvisibility=hidden
         -ffunction-sections
         -fdata-sections
@@ -35,10 +35,10 @@ target_compile_options(xazygisk PRIVATE
         -fno-asynchronous-unwind-tables
         -Wall
         -Wno-unused-parameter)
-target_link_options(xazygisk PRIVATE
+target_link_options(xa_zygisk PRIVATE
         -Wl,--gc-sections
         -Wl,--icf=safe
         -Wl,--pack-dyn-relocs=android+relr)
-target_include_directories(xazygisk PRIVATE "${PROJECT_SOURCE_DIR}")
+target_include_directories(xa_zygisk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 find_library(zygisk-log-lib log)
-target_link_libraries(xazygisk PRIVATE ${zygisk-log-lib})
+target_link_libraries(xa_zygisk PRIVATE ${zygisk-log-lib})

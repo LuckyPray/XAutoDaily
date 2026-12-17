@@ -1,4 +1,4 @@
-#include "zygisk/art/art_memory.h"
+#include "art/art_memory.h"
 #include <fcntl.h>
 #include <algorithm>
 #include <cstdlib>

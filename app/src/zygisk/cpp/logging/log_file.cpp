@@ -1,4 +1,4 @@
-#include "zygisk/logging/log_file.h"
+#include "logging/log_file.h"
 
 #include <android/log.h>
 #include <fcntl.h>

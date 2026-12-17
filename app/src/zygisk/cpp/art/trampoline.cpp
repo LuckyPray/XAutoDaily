@@ -1,4 +1,4 @@
-#include "zygisk/art/trampoline.h"
+#include "art/trampoline.h"
 
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -7,7 +7,7 @@
 #include <cerrno>
 #include <cstring>
 
-#include "zygisk/logging/log.h"
+#include "logging/log.h"
 
 namespace xa::zygisk {
 

@@ -1,11 +1,11 @@
-#include "zygisk/bootstrap.h"
+#include "bootstrap.h"
 
 #include <cstdint>
 #include <vector>
 
-#include "zygisk/jni_bridge.h"
-#include "zygisk/logging/log.h"
-#include "zygisk/payload.h"
+#include "jni_bridge.h"
+#include "logging/log.h"
+#include "payload.h"
 
 namespace xa::zygisk {
 namespace {
@@ -87,7 +87,7 @@ bool bootstrap_payload(JNIEnv *env, const std::string &apk_path,
         }
         // ZygiskEntry extracts arm64-v8a libraries here before starting the module
         // so dependencies or explicit native loaders resolve a read-only path.
-        loader = build_dex_classloader(env, dex_bufs, data_dir + "/files/.xautodaily");
+        loader = build_dex_classloader(env, dex_bufs, data_dir + "/files/xa_zygisk");
     }
     if (loader == nullptr) {
         LOGE("postAppSpecialize: failed to build InMemoryDexClassLoader");

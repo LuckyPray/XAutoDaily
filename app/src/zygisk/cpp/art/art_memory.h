@@ -4,8 +4,8 @@
 #include <vector>
 #include <sys/mman.h>
 #include <unistd.h>
-#include "zygisk/art/art_runtime.h"
-#include "zygisk/logging/log.h"
+#include "art/art_runtime.h"
+#include "logging/log.h"
 namespace xa::zygisk::art_detail {
 uintptr_t strip_pac(uintptr_t address);
 // A fresh snapshot for one patch operation. Never retain it across hook

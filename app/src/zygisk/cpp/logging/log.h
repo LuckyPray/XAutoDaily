@@ -2,7 +2,7 @@
 
 #include <android/log.h>
 
-#include "zygisk/logging/log_file.h"
+#include "logging/log_file.h"
 
 #define XA_ZYGISK_TAG "XAutoDaily-Zygisk"
 
