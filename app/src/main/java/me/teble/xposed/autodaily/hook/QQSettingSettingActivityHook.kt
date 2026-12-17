@@ -362,7 +362,7 @@ class QQSettingSettingActivityHook : BaseHook() {
             val withBuild = nonStaticTypes.filter { findSettingBuildMethod(it) != null }
             if (withBuild.isNotEmpty()) return withBuild
 
-            // 与 TCQT 一致：回退到首个非静态非 boolean 字段类型。
+            // 回退到首个非静态非 boolean 字段类型。
             return mainFragmentClass.declaredFields
                 .firstOrNull {
                     !java.lang.reflect.Modifier.isStatic(it.modifiers) &&

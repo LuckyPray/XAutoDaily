@@ -63,8 +63,7 @@ object ZygiskEntry {
         }
 
         if (!InjectionGuard.tryAcquire(InjectionGuard.MODE_ZYGISK)) {
-            nativeLogInfo(TAG, "init blocked: ${InjectionGuard.activeMode()} already active")
-            Log.w(TAG, "Zygisk init blocked, another injection mode is already active")
+            log(Log.WARN, TAG, "init blocked: ${InjectionGuard.activeMode()} already active")
             return
         }
 
@@ -86,8 +85,7 @@ object ZygiskEntry {
             }
 
             if (!nativeArtInit()) {
-                Log.e(TAG, "nativeArtInit failed, abort")
-                nativeLogInfo(TAG, "nativeArtInit failed, abort")
+                log(Log.ERROR, TAG, "nativeArtInit failed, abort")
                 return
             }
 
@@ -95,10 +93,8 @@ object ZygiskEntry {
             HookEngineManager.engine = ZygiskHookEngine()
 
             installHostBootstrap(pkg, apkPath, processName)
-            Log.i(TAG, "ZygiskEntry.init: $processName bootstrap installed (apk=$apkPath)")
-            nativeLogInfo(TAG, "init done: $processName")
+            nativeLogInfo(TAG, "init done: $processName (apk=$apkPath)")
         } catch (t: Throwable) {
-            Log.e(TAG, "ZygiskEntry.init failed", t)
             log(Log.ERROR, TAG, "init failed", t)
         }
     }
@@ -254,6 +250,17 @@ object ZygiskEntry {
             log(Log.INFO, TAG, "host bootstrap initialized process=$processName")
         }
 
+        fun registerBootstrapHook(unhook: Unhook): Boolean {
+            if (unhook === Unhook.NOOP) return false
+            bootstrapHooks.add(unhook)
+            if (hostBootstrapped.get()) {
+                bootstrapHooks.remove(unhook)
+                runCatching { unhook.unhook() }
+                return false
+            }
+            return true
+        }
+
         // 1. Primary: Instrumentation.newApplication(ClassLoader, String, Context)
         // Public SDK method (never hidden, never inlined into LoadedApk.makeApplicationInner),
         // invoked after host ClassLoader creation and before Application.attachBaseContext/onCreate.
@@ -270,10 +277,10 @@ object ZygiskEntry {
                 val hostLoader = param.args.getOrNull(0) as? ClassLoader ?: return@hookBefore
                 onHostClassLoaderReady("Instrumentation.newApplication", hostLoader)
             }
-            if (unhook !== Unhook.NOOP) {
-                bootstrapHooks.add(unhook)
-            } else {
+            if (unhook === Unhook.NOOP) {
                 log(Log.WARN, TAG, "Instrumentation.newApplication hook unavailable")
+            } else {
+                registerBootstrapHook(unhook)
             }
         }.onFailure {
             log(Log.WARN, TAG, "failed to hook Instrumentation.newApplication", it)
@@ -301,10 +308,10 @@ object ZygiskEntry {
                 val hostLoader = mClassLoaderField.get(loadedApk) as? ClassLoader ?: return@hookAfter
                 onHostClassLoaderReady("LoadedApk.createOrUpdateClassLoaderLocked", hostLoader)
             }
-            if (unhook !== Unhook.NOOP) {
-                bootstrapHooks.add(unhook)
-            } else {
+            if (unhook === Unhook.NOOP) {
                 log(Log.WARN, TAG, "LoadedApk.createOrUpdateClassLoaderLocked hook unavailable")
+            } else {
+                registerBootstrapHook(unhook)
             }
         }.onFailure {
             log(Log.WARN, TAG, "failed to hook LoadedApk.createOrUpdateClassLoaderLocked", it)
@@ -336,16 +343,12 @@ object ZygiskEntry {
                         val hostLoader = p2.result as? ClassLoader ?: return@hookAfter
                         onHostClassLoaderReady("AppComponentFactory.instantiateClassLoader", hostLoader)
                     }
-                    if (innerUnhook !== Unhook.NOOP) {
-                        bootstrapHooks.add(innerUnhook)
-                    }
+                    registerBootstrapHook(innerUnhook)
                 }.onFailure {
                     log(Log.WARN, TAG, "failed to hook instantiateClassLoader", it)
                 }
             }
-            if (unhook !== Unhook.NOOP) {
-                bootstrapHooks.add(unhook)
-            }
+            registerBootstrapHook(unhook)
         }.onFailure {
             log(Log.WARN, TAG, "failed to hook LoadedApk.createAppFactory", it)
         }
@@ -384,7 +387,7 @@ object ZygiskEntry {
             log(Log.WARN, TAG, "failed to hook Instrumentation.callApplicationOnCreate", it)
         }
 
-        if (bootstrapHooks.isEmpty()) {
+        if (!hostBootstrapped.get() && bootstrapHooks.isEmpty()) {
             log(Log.ERROR, TAG, "no host ClassLoader bootstrap hooks could be installed")
         }
     }

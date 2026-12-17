@@ -209,7 +209,7 @@ public:
 
         if (kind == TargetProcessKind::MSF) {
             if (apk_fd >= 0) close(apk_fd);
-            install_default_plt_hooks({});
+            install_default_plt_hooks();
             return;
         }
 

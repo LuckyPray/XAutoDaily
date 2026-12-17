@@ -560,14 +560,9 @@ androidComponents.onVariants(androidComponents.selector().withFlavor("loader" to
         inputs.dir(payloadDirectory)
         inputs.property("versionName", appVerName)
         inputs.property("versionCode", appVerCode)
-        inputs.files(
-            fileTree(layout.buildDirectory.dir("intermediates/cmake/zygisk$typeName/obj/arm64-v8a")) {
-                include("libxazygisk.so")
-            },
-            fileTree(layout.buildDirectory.dir("intermediates/cxx/$typeName")) {
-                include("**/obj/arm64-v8a/libxazygisk.so")
-            },
-        ).withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.file(
+            layout.buildDirectory.file("intermediates/cmake/${variant.name}/obj/arm64-v8a/libxazygisk.so"),
+        ).withPathSensitivity(PathSensitivity.NAME_ONLY)
         outputs.dir(stagedDirProvider)
         doLast {
             val outDir = stagedDirProvider.get().asFile
