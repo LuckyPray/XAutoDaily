@@ -31,9 +31,14 @@ target_compile_options(xazygisk PRIVATE
         -fdata-sections
         -fno-exceptions
         -fno-rtti
+        -fno-unwind-tables
+        -fno-asynchronous-unwind-tables
         -Wall
         -Wno-unused-parameter)
-target_link_options(xazygisk PRIVATE -Wl,--gc-sections)
+target_link_options(xazygisk PRIVATE
+        -Wl,--gc-sections
+        -Wl,--icf=safe
+        -Wl,--pack-dyn-relocs=android+relr)
 target_include_directories(xazygisk PRIVATE "${PROJECT_SOURCE_DIR}")
 find_library(zygisk-log-lib log)
 target_link_libraries(xazygisk PRIVATE ${zygisk-log-lib})
