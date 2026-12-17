@@ -66,6 +66,7 @@ std::string get_jstring(JNIEnv *env, jstring str) {
     return out;
 }
 
+#ifndef NDEBUG
 void log_impl_ident(::zygisk::Api *api) {
     FILE *fp = fopen("/proc/self/maps", "r");
     if (fp != nullptr) {
@@ -93,6 +94,7 @@ void log_impl_ident(::zygisk::Api *api) {
     uint32_t flags = api->getFlags();
     LOGI("impl: getFlags()=0x%x", flags);
 }
+#endif
 
 void companion_handler(int socket) {
     if (!handle_companion_request(socket)) {
@@ -123,7 +125,9 @@ public:
             return;
         }
 
+#ifndef NDEBUG
         log_impl_ident(api);
+#endif
         int socket = api->connectCompanion();
         if (socket < 0) {
             LOGE("preAppSpecialize: root companion unavailable for %s (uid=%d)",

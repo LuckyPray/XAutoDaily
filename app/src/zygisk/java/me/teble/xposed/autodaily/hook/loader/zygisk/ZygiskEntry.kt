@@ -54,7 +54,7 @@ object ZygiskEntry {
 
     @JvmStatic
     @Keep
-    fun init(processName: String, dataDir: String, apkPath: String) {
+    fun init(processName: String, dataDir: String, apkPath: String, hiddenApiExempted: Boolean) {
         val pkg = processName.substringBefore(':')
         if (pkg != QQTypeEnum.QQ.packageName) return
         if (Build.VERSION.SDK_INT !in 33..37) {
@@ -72,14 +72,18 @@ object ZygiskEntry {
             modulePath = apkPath
             nativeLogInfo(TAG, "init: $processName module=${BuildConfig.VERSION_NAME} (zygisk mode claimed)")
 
-            runCatching {
-                HiddenApiBypass.addHiddenApiExemptions("L")
-            }.onFailure {
-                log(Log.WARN, TAG, "HiddenApiBypass failed (native exemption may still be active)", it)
+            if (!hiddenApiExempted) {
+                runCatching {
+                    HiddenApiBypass.addHiddenApiExemptions("L")
+                }.onFailure {
+                    log(Log.WARN, TAG, "HiddenApiBypass failed (native exemption may still be active)", it)
+                }
             }
 
-            val nativeDir = prepareNativeLibs(apkPath, dataDir)
-            NativeLibs.register(nativeDir)
+            if (processName == pkg) {
+                val nativeDir = prepareNativeLibs(apkPath, dataDir)
+                NativeLibs.register(nativeDir)
+            }
 
             if (!nativeArtInit()) {
                 Log.e(TAG, "nativeArtInit failed, abort")

@@ -39,6 +39,7 @@ import me.teble.xposed.autodaily.hook.config.Config
 import me.teble.xposed.autodaily.hook.config.Config.confuseInfo
 import me.teble.xposed.autodaily.hook.config.Config.hooksVersion
 import me.teble.xposed.autodaily.hook.core.HookEngineManager
+import me.teble.xposed.autodaily.hook.core.HookFramework
 import me.teble.xposed.autodaily.hook.core.emptyParam
 import me.teble.xposed.autodaily.hook.core.findMethod
 import me.teble.xposed.autodaily.hook.core.hookAfter
@@ -168,7 +169,9 @@ object ModuleEntry {
         if (hostInit) return
         runCatching {
             hostApp = application
-            runCatching { HiddenApiBypass.addHiddenApiExemptions("L") }
+            if (HookEngineManager.engine.frameworkName != HookFramework.ZYGISK) {
+                runCatching { HiddenApiBypass.addHiddenApiExemptions("L") }
+            }
             HookEngineManager.engine.onApplicationCreate()
             if (ProcUtil.isMain) {
                 // 初始化 MMKV。

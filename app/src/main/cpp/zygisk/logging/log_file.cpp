@@ -24,8 +24,11 @@
 namespace xa::zygisk {
 namespace {
 std::mutex g_mutex;
-std::string g_directory;
 std::string g_process;
+std::string g_events_path;
+std::string g_events_lock_path;
+std::string g_debug_path;
+std::string g_debug_lock_path;
 std::atomic<bool> g_debug {false};
 struct Record { int level; std::string text; };
 std::deque<Record> g_early;
@@ -58,24 +61,29 @@ std::string header() {
 
 // A stable lock inode protects size checks + rotation across overlapping instances.
 // Reopen each append so no writer retains a rotated inode.
-void append_locked(const Record &record) {
-    const bool detail = record.level < ANDROID_LOG_INFO;
-    if (detail && !g_debug) return;
-    std::string name = g_process;
-    for (char &c : name) {
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '_' || c == '-')) c = '_';
-    }
-    const std::string path = g_directory + "/" + name + (detail ? ".debug.log" : ".events.log");
+void append_batch_locked(bool detail, const Record *records, size_t count) {
+    if (count == 0) return;
+    if (detail && !g_debug.load(std::memory_order_relaxed)) return;
+    const std::string &path = detail ? g_debug_path : g_events_path;
+    const std::string &lock_path = detail ? g_debug_lock_path : g_events_lock_path;
     const off_t limit = detail ? 512 * 1024 : 1024 * 1024;
     const int backups = detail ? 1 : 3;
-    int lock_fd = open((path + ".lock").c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+
+    size_t batch_bytes = 0;
+    bool needs_sync = false;
+    for (size_t i = 0; i < count; ++i) {
+        batch_bytes += records[i].text.size();
+        if (records[i].level >= ANDROID_LOG_ERROR) needs_sync = true;
+    }
+
+    int lock_fd = open(lock_path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (lock_fd < 0) return;
     int result;
     do { result = flock(lock_fd, LOCK_EX); } while (result < 0 && errno == EINTR);
     if (result < 0) { close(lock_fd); return; }
+
     struct stat st {};
-    if (stat(path.c_str(), &st) == 0 && st.st_size + static_cast<off_t>(record.text.size()) > limit) {
+    if (stat(path.c_str(), &st) == 0 && st.st_size + static_cast<off_t>(batch_bytes) > limit) {
         for (int i = backups; i > 0; --i) {
             const std::string src = i == 1 ? path : path + "." + std::to_string(i - 1);
             const std::string dst = path + "." + std::to_string(i);
@@ -89,31 +97,55 @@ void append_locked(const Record &record) {
             const auto info = header();
             ok = write_all(fd, info.data(), info.size());
         }
-        ok = write_all(fd, record.text.data(), record.text.size()) && ok;
-        if (record.level >= ANDROID_LOG_ERROR) fdatasync(fd);
+        for (size_t i = 0; i < count; ++i) {
+            ok = write_all(fd, records[i].text.data(), records[i].text.size()) && ok;
+        }
+        if (needs_sync) fdatasync(fd);
         close(fd);
     }
     flock(lock_fd, LOCK_UN);
     close(lock_fd);
     if (!ok) __android_log_print(ANDROID_LOG_ERROR, "XAutoDaily-Zygisk", "log append failed: %s errno=%d", path.c_str(), errno);
 }
+
+void append_locked(const Record &record) {
+    append_batch_locked(record.level < ANDROID_LOG_INFO, &record, 1);
+}
 }  // namespace
 
 void log_file_init(const std::string &directory, const std::string &process, bool debug) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_directory.empty() || directory.empty()) return;
+    if (!g_events_path.empty() || directory.empty()) return;
     if (mkdir(directory.c_str(), 0700) != 0 && errno != EEXIST) {
         __android_log_print(ANDROID_LOG_ERROR, "XAutoDaily-Zygisk", "cannot create log directory: %s errno=%d", directory.c_str(), errno);
         return;
     }
-    g_directory = directory;
+    std::string name = process;
+    for (char &c : name) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-')) c = '_';
+    }
+    const std::string prefix = directory + "/" + name;
     g_process = process;
-    g_debug = debug;
-    for (const auto &record : g_early) append_locked(record);
-    g_early.clear();
-    g_early_bytes = 0;
-    if (g_early_dropped) {
-        append_locked({ANDROID_LOG_WARN, "# early log buffer overflow: dropped=" + std::to_string(g_early_dropped) + "\n"});
+    g_events_path = prefix + ".events.log";
+    g_events_lock_path = g_events_path + ".lock";
+    g_debug_path = prefix + ".debug.log";
+    g_debug_lock_path = g_debug_path + ".lock";
+    g_debug.store(debug, std::memory_order_relaxed);
+
+    if (!g_early.empty() || g_early_dropped > 0) {
+        std::vector<Record> batch;
+        batch.reserve(g_early.size() + (g_early_dropped > 0 ? 1 : 0));
+        for (auto &record : g_early) {
+            batch.push_back(std::move(record));
+        }
+        g_early.clear();
+        g_early_bytes = 0;
+        if (g_early_dropped > 0) {
+            batch.push_back({ANDROID_LOG_WARN, "# early log buffer overflow: dropped=" + std::to_string(g_early_dropped) + "\n"});
+            g_early_dropped = 0;
+        }
+        append_batch_locked(false, batch.data(), batch.size());
     }
 }
 
@@ -146,7 +178,7 @@ void xa_log_write(int level, const char *fmt, ...) {
     if (static_cast<size_t>(needed) > MESSAGE_MAX) record.text += " [truncated at 32 KiB]";
     record.text += '\n';
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_directory.empty()) {
+    if (!g_events_path.empty()) {
         append_locked(record);
     } else if (level >= ANDROID_LOG_INFO) {
         while (!g_early.empty() && g_early_bytes + record.text.size() > EARLY_MAX) {
