@@ -20,14 +20,27 @@ import java.time.Duration
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CopyOnWriteArrayList
+import me.teble.xposed.autodaily.task.util.computeTaskCheckAt
+import me.teble.xposed.autodaily.task.util.isPreciseGroupSignTask
 
 /**
  * 提供轻量的计划变更通知；配置设置方法也会在不含宿主类的模块应用进程中调用。
  */
 object TaskScheduleEvents {
-    @Volatile
-    var listener: (() -> Unit)? = null
-    fun changed() { listener?.invoke() }
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+
+    fun addListener(listener: () -> Unit) {
+        listeners.addIfAbsent(listener)
+    }
+
+    fun removeListener(listener: () -> Unit) {
+        listeners.remove(listener)
+    }
+
+    fun changed() {
+        listeners.forEach { it.invoke() }
+    }
 }
 
 object TaskSchedulePublisher {
@@ -58,7 +71,7 @@ object TaskSchedulePublisher {
             }
         }
         if (!newlyInstalled) return
-        TaskScheduleEvents.listener = ::changed
+        TaskScheduleEvents.addListener(::changed)
         scope.launch { QApplicationUtil.sessions.collect { changed() } }
     }
 
@@ -191,19 +204,26 @@ object TaskSchedulePublisher {
         val day = taskClock.toLocalDate()
         val nextDay = day.plusDays(1).atStartOfDay(taskClock.zone)
         val nextDayAt = now + Duration.between(taskClock, nextDay).toMillis()
-        val next = ConfigUtil.loadSaveConf().taskGroups.flatMap { it.tasks }.filter { it.enable }
+        return ConfigUtil.loadSaveConf().taskGroups.flatMap { it.tasks }.filter { it.enable }
             .mapNotNull { task ->
                 runCatching {
                     val peek = ConfigUtil.peekTaskSchedule(task) ?: return@runCatching null
                     // 按任务引擎的时间计算执行间隔，再换算为设备上的闹钟时间。
-                    val earliest = if (task.errInfo.isBlockedOn(day.toString())) nextDayAt else now + 1_000
-                    if (peek.due) {
+                    val blocked = task.errInfo.isBlockedOn(day.toString())
+                    val earliest = if (blocked) nextDayAt else now + 1_000
+                    val dueAt = if (peek.due) {
                         if (task.id in activeRetryIds) maxOf(earliest, activeRetryNotBefore) else earliest
                     } else {
                         maxOf(earliest, now + (format.parse(peek.nextShouldExecTime)!!.time - taskNow.time))
                     }
+                    computeTaskCheckAt(
+                        due = peek.due,
+                        blocked = blocked,
+                        precise = task.isPreciseGroupSignTask(),
+                        dueAt = dueAt,
+                        now = now,
+                    )
                 }.onFailure { LogUtil.e(it, "计算任务 ${task.id} 下次唤醒失败") }.getOrNull()
-            }.minOrNull() ?: return 0L
-        return WakeProtocol.nextCronCheck(next, now)
+            }.minOrNull() ?: 0L
     }
 }

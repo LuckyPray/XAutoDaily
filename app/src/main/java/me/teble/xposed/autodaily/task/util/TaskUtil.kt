@@ -84,7 +84,7 @@ object TaskUtil {
                 if (task.cron != null && task.cron != "basic") {
                     val now = TimeUtil.getCNDate()
                     task.lastExecTime = now.format()
-                    val realCron = format(task.cron, null, env)
+                    val realCron = getRealCron(task)
                     val nextTime = CronPatternUtil.nextDateAfter(
                         TimeZone.getTimeZone("GMT+8"),
                         CronPattern(realCron),
@@ -136,7 +136,7 @@ object TaskUtil {
         if (task.cron != null && task.cron != "basic") {
             val now = TimeUtil.getCNDate()
             task.lastExecTime = now.format()
-            val realCron = format(task.cron, null, env)
+            val realCron = getRealCron(task)
             val nextTime = CronPatternUtil.nextDateAfter(
                 TimeZone.getTimeZone("GMT+8"),
                 CronPattern(realCron),
@@ -315,12 +315,19 @@ object TaskUtil {
             val confValue = getConfEnv(task.id, it.name)
             val defaultValue = format(it.default, env)
             when (it.name) {
-                "hour", "minute" -> {
+                SECOND_ENV_NAME, "hour", "minute" -> {
                     env[it.name] = confValue ?: defaultValue
                 }
             }
         }
-        return format(task.cron!!, null, env)
+        val formatted = format(task.cron!!, null, env)
+        if (task.isPreciseGroupSignTask()) {
+            val rawSecond = getConfEnv(task.id, SECOND_ENV_NAME)
+                ?.takeIf { it.isNotBlank() }
+                ?: env[SECOND_ENV_NAME]?.toString()?.takeIf { it.isNotBlank() }
+            return applySecondToCron(formatted, parseCronSecond(rawSecond))
+        }
+        return formatted
     }
 
     private fun getConfEnv(taskId: String, key: String): String? {

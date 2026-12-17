@@ -23,7 +23,9 @@ import me.teble.xposed.autodaily.task.filter.GroupTaskFilterChain
 import me.teble.xposed.autodaily.task.model.TaskGroup
 import me.teble.xposed.autodaily.task.model.TaskProperties
 import me.teble.xposed.autodaily.task.util.ConfigUtil
+import me.teble.xposed.autodaily.task.util.TaskUtil
 import me.teble.xposed.autodaily.task.util.formatDate
+import me.teble.xposed.autodaily.task.util.isPreciseGroupSignTask
 import me.teble.xposed.autodaily.ui.ConfUnit
 import me.teble.xposed.autodaily.ui.enable
 import me.teble.xposed.autodaily.ui.errInfo
@@ -34,6 +36,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture.runAsync
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -47,11 +50,22 @@ object TaskExecutor {
     const val EXEC_TASK = 1
     const val AUTO_EXEC = 2
     const val START_CRON = 3
+    const val PRECISE_GROUP_SIGN_EXEC = 4
+    private const val PRECISE_GROUP_SIGN_PREFIX = "precise_group_sign_"
     private val handlerThread by lazy {
         HandlerThread("CoreServiceHookThread").apply { start() }
     }
     private val runtimeTasks = mutableSetOf<TaskGroup>()
-    private data class Trigger(val account: HostAccountSession, val userExec: Boolean)
+    private val preciseScheduleLock = Any()
+    private val preciseGroupSignScheduleIds = mutableSetOf<String>()
+    private val scheduleListenerInstalled = AtomicBoolean(false)
+
+    private data class Trigger(
+        val account: HostAccountSession,
+        val userExec: Boolean,
+        val targetTaskIds: Set<String>? = null,
+    )
+
     private class Run(val trigger: Trigger) {
         val control = TaskRunControl(UUID.randomUUID().toString(), WakeProtocol.MAX_RUN_MS)
     }
@@ -68,13 +82,21 @@ object TaskExecutor {
                 EXEC_TASK -> requestRun(true, msg.obj as? HostAccountSession)
                 AUTO_EXEC -> runTasks(false)
                 START_CRON -> startCorn()
+                PRECISE_GROUP_SIGN_EXEC -> {
+                    val taskId = msg.obj as? String ?: return
+                    requestRun(userExec = false, requestedAccount = null, targetTaskIds = setOf(taskId))
+                }
             }
         }
     }
 
     fun runTasks(userExec: Boolean) = requestRun(userExec, null)
 
-    private fun requestRun(userExec: Boolean, requestedAccount: HostAccountSession?) {
+    private fun requestRun(
+        userExec: Boolean,
+        requestedAccount: HostAccountSession?,
+        targetTaskIds: Set<String>? = null,
+    ) {
         scope.launch(Dispatchers.IO) {
             try {
                 withTimeout(WakeProtocol.BOOTSTRAP_MS) { while (!moduleLoadInit) delay(200) }
@@ -85,7 +107,7 @@ object TaskExecutor {
                     return@launch
                 }
                 if (requestedAccount != null && requestedAccount !== account) return@launch
-                submit(Trigger(account, userExec))
+                submit(Trigger(account, userExec, targetTaskIds))
             } catch (e: Exception) {
                 LogUtil.e(e, "准备签到失败")
                 if (userExec) ToastUtil.send("任务停止: ${e.message}", true)
@@ -93,8 +115,19 @@ object TaskExecutor {
         }
     }
 
-    /** 只保留新账号实际收到的一次触发，同一会话的手动请求优先于定时检查。 */
+    private fun mergeSameAccountTrigger(existing: Trigger, incoming: Trigger): Trigger {
+        val mergedTargetIds =
+            if (existing.targetTaskIds == null || incoming.targetTaskIds == null) null
+            else existing.targetTaskIds + incoming.targetTaskIds
+        return existing.copy(
+            userExec = existing.userExec || incoming.userExec,
+            targetTaskIds = mergedTargetIds,
+        )
+    }
+
+    /** 只保留新账号实际收到的一次触发，同一会话的手动请求或跨类型触发通过 pending 合并排队。 */
     private fun submit(trigger: Trigger) {
+        var queuedPending = false
         val previous = synchronized(runLock) {
             if (QApplicationUtil.sessions.value !== trigger.account) return
             val run = active
@@ -102,14 +135,31 @@ object TaskExecutor {
                 startLocked(trigger)
                 return
             }
-            if (run.trigger.account !== trigger.account && (pending?.account !== trigger.account || trigger.userExec)) {
-                pending = trigger
+            when {
+                run.trigger.account !== trigger.account -> {
+                    pending =
+                        if (pending?.account !== trigger.account) trigger
+                        else mergeSameAccountTrigger(pending!!, trigger)
+                }
+                run.trigger.targetTaskIds == null && trigger.targetTaskIds == null -> Unit
+                run.trigger.targetTaskIds != null &&
+                    trigger.targetTaskIds != null &&
+                    trigger.targetTaskIds.all { it in run.trigger.targetTaskIds } -> Unit
+                else -> {
+                    pending =
+                        if (pending?.account === trigger.account) mergeSameAccountTrigger(pending!!, trigger)
+                        else trigger
+                    queuedPending = true
+                }
             }
             run
         }
         if (previous.trigger.account !== trigger.account) {
             previous.control.cancel(TaskRunControl.ACCOUNT_CHANGED)
             if (trigger.userExec) ToastUtil.send("等待上一账号签到结束后自动开始")
+        } else if (queuedPending) {
+            LogUtil.i("本账号已有任务执行中，已排队后续触发 tasks=${trigger.targetTaskIds?.joinToString(",") ?: "ALL"}")
+            if (trigger.userExec) ToastUtil.send("等待当前精准打卡结束后自动开始")
         } else if (trigger.userExec) {
             ToastUtil.send("已有任务正在执行")
         } else {
@@ -125,7 +175,7 @@ object TaskExecutor {
     }
 
     private suspend fun executeRun(run: Run) {
-        val (account, userExec) = run.trigger
+        val (account, userExec, targetTaskIds) = run.trigger
         val control = run.control
         var protection: Job? = null
         val attemptedTaskIds = mutableSetOf<String>()
@@ -135,9 +185,14 @@ object TaskExecutor {
                     if (userExec) ToastUtil.send("未启用总开关，跳过执行")
                     return@withAccount
                 }
-                executorTask(ConfigUtil.loadSaveConf(), control, attemptedTaskIds) {
+                executorTask(ConfigUtil.loadSaveConf(), control, attemptedTaskIds, targetTaskIds) {
                     protection = HostDaemonClient.protect(control.id)
-                    if (userExec) ToastUtil.send("开始执行签到") else LogUtil.i("定时执行 run=${control.id}")
+                    when {
+                        userExec -> ToastUtil.send("开始执行签到")
+                        targetTaskIds != null ->
+                            LogUtil.i("精准执行 run=${control.id} tasks=${targetTaskIds.joinToString(",")}")
+                        else -> LogUtil.i("定时执行 run=${control.id}")
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -196,9 +251,11 @@ object TaskExecutor {
         conf: TaskProperties,
         control: TaskRunControl,
         attemptedTaskIds: MutableSet<String>,
+        targetTaskIds: Set<String>?,
         protect: suspend () -> Unit,
     ) {
         val needExecGroups = mutableListOf<TaskGroup>()
+        val preciseGroupIds = hashSetOf<String>()
         val dueTasks = mutableListOf<String>()
         var enabledTaskCount = 0
         var blockedTaskCount = 0
@@ -208,6 +265,7 @@ object TaskExecutor {
             for (group in conf.taskGroups) {
                 var hasEligibleTask = false
                 for (task in group.tasks) {
+                    if (targetTaskIds != null && task.id !in targetTaskIds) continue
                     if (!task.enable) continue
                     enabledTaskCount++
                     if (!ConfigUtil.checkExecuteTask(task)) continue
@@ -219,6 +277,9 @@ object TaskExecutor {
                     } else {
                         dueTasks.add(name)
                         attemptedTaskIds.add(task.id)
+                        if (task.isPreciseGroupSignTask()) {
+                            preciseGroupIds.add(group.id)
+                        }
                         hasEligibleTask = true
                     }
                 }
@@ -226,6 +287,7 @@ object TaskExecutor {
                 if (group in runtimeTasks) runningGroups.add(group.id) else needExecGroups.add(group)
             }
         }
+        needExecGroups.sortBy { it.id !in preciseGroupIds }
         if (needExecGroups.isEmpty()) {
             LogUtil.i(
                 "自动检查未找到可执行任务 enabled=$enabledTaskCount due=${dueTasks.size} " +
@@ -249,7 +311,7 @@ object TaskExecutor {
                 threadPool.execute {
                     try {
                         control.within {
-                            GroupTaskFilterChain.build(taskGroup)
+                            GroupTaskFilterChain.build(taskGroup, targetTaskIds)
                                 .doFilter(mutableMapOf(), mutableListOf(), mutableMapOf())
                         }
                     } catch (e: Exception) {
@@ -269,6 +331,53 @@ object TaskExecutor {
             lock.withLock { runtimeTasks.removeAll(needExecGroups.toSet()) }
             XANotification.setContent("任务执行已结束", onGoing = false, isTask = true)
             XANotification.stop()
+        }
+    }
+
+    fun refreshPreciseGroupSignTasks() {
+        val scheduler = CronUtil.scheduler
+        if (!scheduler.isStarted) {
+            return
+        }
+        val account = QApplicationUtil.sessions.value ?: QApplicationUtil.refreshAccount()
+        val schedules = if (account != null) {
+            QApplicationUtil.withAccount(account) {
+                if (!ConfUnit.globalEnable) {
+                    emptyList()
+                } else {
+                    ConfigUtil.loadSaveConf().taskGroups.flatMap { group ->
+                        group.tasks
+                            .filter { it.enable && it.isPreciseGroupSignTask() }
+                            .mapNotNull { task ->
+                                runCatching {
+                                    Triple(group.id, task.id, TaskUtil.getRealCron(task))
+                                }.onFailure {
+                                    LogUtil.e(it, "解析群打卡精准 Cron 失败 -> ${task.id}")
+                                }.getOrNull()
+                            }
+                    }
+                }
+            }
+        } else {
+            emptyList()
+        }
+        synchronized(preciseScheduleLock) {
+            if (!CronUtil.scheduler.isStarted) {
+                return
+            }
+            preciseGroupSignScheduleIds.forEach {
+                CronUtil.remove(it)
+            }
+            preciseGroupSignScheduleIds.clear()
+            schedules.forEach { (groupId, taskId, cron) ->
+                val scheduleId = "$PRECISE_GROUP_SIGN_PREFIX$groupId#$taskId"
+                if (preciseGroupSignScheduleIds.add(scheduleId)) {
+                    CronUtil.schedule(scheduleId, cron) {
+                        handler.obtainMessage(PRECISE_GROUP_SIGN_EXEC, taskId).sendToTarget()
+                    }
+                    LogUtil.i("注册群打卡精准调度 -> $taskId, cron=$cron")
+                }
+            }
         }
     }
 
@@ -302,6 +411,15 @@ object TaskExecutor {
             ) {
                 ConfigUtil.checkUpdate()
             }
+            if (scheduleListenerInstalled.compareAndSet(false, true)) {
+                TaskScheduleEvents.addListener {
+                    scope.launch(Dispatchers.IO) { refreshPreciseGroupSignTasks() }
+                }
+                scope.launch(Dispatchers.IO) {
+                    QApplicationUtil.sessions.collect { refreshPreciseGroupSignTasks() }
+                }
+            }
+            refreshPreciseGroupSignTasks()
             LogUtil.d("任务调度器存在任务：${scheduler.taskTable.ids}")
             // 宿主可能在任务到期后才重新启动，不能等待下一次十分钟 Cron 检查才补执行。
             // SplashActivityHook 也会触发一次检查，running 状态会合并重复请求。
