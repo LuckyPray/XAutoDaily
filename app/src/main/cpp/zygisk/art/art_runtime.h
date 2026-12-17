@@ -41,14 +41,24 @@ struct RuntimeSymbols {
     void *set_not_intrinsic = nullptr;
     void *quick_to_interpreter = nullptr;
 };
-// Layout and symbols are immutable after initialized is published with release semantics.
+struct PrimitiveBox {
+    jclass cls = nullptr;          // global ref
+    jmethodID value_of = nullptr;  // static Wrapper.valueOf(prim)
+    jmethodID unbox = nullptr;     // Wrapper.<prim>Value()
+};
+struct BoxCache {
+    PrimitiveBox z, b, c, s, i, j, f, d;
+};
+// Layout, symbols, and box cache are immutable after initialized is published with release semantics.
 struct RuntimeState {
     std::atomic<bool> initialized{false};
     MethodLayout layout;
     RuntimeSymbols symbols;
+    BoxCache boxes;
 };
 RuntimeState &state();
 bool probe_layout(JNIEnv *env, MethodLayout *result);
 bool resolve_symbols(JNIEnv *env, const ArtLibrary &art, const MethodLayout &layout,
                      RuntimeSymbols *result);
+bool init_box_cache(JNIEnv *env, BoxCache *out);
 } // namespace xa::zygisk::art_detail

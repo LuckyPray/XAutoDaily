@@ -108,7 +108,10 @@ object HookContract {
     }
 
     fun arguments(member: Member, values: Array<Any?>) {
-        val types = parameterTypesOf(member)
+        arguments(member, parameterTypesOf(member), values)
+    }
+
+    fun arguments(member: Member, types: Array<Class<*>>, values: Array<Any?>) {
         require(values.size == types.size) { "Wrong Hook argument count for $member" }
         types.forEachIndexed { index, type ->
             val value = values[index]

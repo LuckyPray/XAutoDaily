@@ -89,11 +89,13 @@ jint jni_native_unhook_method(JNIEnv *env, jclass, jlong target, jlong backup) {
                              static_cast<uintptr_t>(backup));
 }
 
-jobject jni_native_invoke_backup(JNIEnv *env, jclass, jobject backup_method,
-                                 jlong backup_id, jclass target_class, jobject this_object, jobjectArray args) {
-    return art_invoke_backup(env, backup_method,
-                             reinterpret_cast<jmethodID>(static_cast<uintptr_t>(backup_id)),
-                             target_class, this_object, args);
+jobject jni_native_invoke_backup(JNIEnv *env, jclass, jlong backup_id,
+                                 jclass target_class, jboolean is_static,
+                                 jchar return_type, jstring param_types,
+                                 jobject this_object, jobjectArray args) {
+    return art_invoke_backup(env, reinterpret_cast<jmethodID>(static_cast<uintptr_t>(backup_id)),
+                             target_class, is_static, return_type, param_types,
+                             this_object, args);
 }
 
 }  // namespace
@@ -150,7 +152,7 @@ bool register_hook_bridge_natives(JNIEnv *env, jobject class_loader) {
             {const_cast<char *>("nativeUnhookMethod"), const_cast<char *>("(JJ)I"),
              reinterpret_cast<void *>(jni_native_unhook_method)},
             {const_cast<char *>("nativeInvokeBackup"),
-             const_cast<char *>("(Ljava/lang/reflect/Method;JLjava/lang/Class;Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;"),
+             const_cast<char *>("(JLjava/lang/Class;ZCLjava/lang/String;Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;"),
              reinterpret_cast<void *>(jni_native_invoke_backup)},
     };
     jint rc = env->RegisterNatives(clazz, methods, sizeof(methods) / sizeof(methods[0]));

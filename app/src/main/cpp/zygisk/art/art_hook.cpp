@@ -37,8 +37,14 @@ bool art_hook_init(JNIEnv *env) {
         LOGE("art_hook_init: TrampolinePool unavailable");
         return false;
     }
+    BoxCache boxes;
+    if (!init_box_cache(env, &boxes)) {
+        LOGE("art_hook_init: failed to initialize BoxCache");
+        return false;
+    }
     state().layout = layout;
     state().symbols = symbols;
+    state().boxes = boxes;
     state().initialized.store(true, std::memory_order_release);
     LOGI("art_hook_init: api=%d art=%s page_size=%ld method_size=%zu entry_offset=%zu flags_offset=%zu",
          api, art.path.c_str(), sysconf(_SC_PAGESIZE), layout.method_size,

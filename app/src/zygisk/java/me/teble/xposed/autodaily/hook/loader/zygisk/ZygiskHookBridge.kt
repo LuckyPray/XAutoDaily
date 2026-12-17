@@ -40,9 +40,11 @@ internal object ZygiskHookBridge {
 
     @JvmStatic
     private external fun nativeInvokeBackup(
-        backupMethod: Method,
         backupId: Long,
         targetClass: Class<*>,
+        isStatic: Boolean,
+        returnTypeCode: Char,
+        paramTypeCodes: String,
         thisObject: Any?,
         args: Array<Any?>,
     ): Any?
@@ -57,8 +59,25 @@ internal object ZygiskHookBridge {
         val targetArt: Long,
         val backupArt: Long,
         val bridgeArt: Long,
+        val isStatic: Boolean,
+        val parameterTypes: Array<Class<*>>,
+        val returnTypeCode: Char,
+        val paramTypeCodes: String,
     ) {
         val backupMethod: Method get() = pair.backupMethod
+    }
+
+    private fun typeCodeOf(c: Class<*>): Char = when (c) {
+        Void.TYPE -> 'V'
+        java.lang.Boolean.TYPE -> 'Z'
+        java.lang.Byte.TYPE -> 'B'
+        java.lang.Character.TYPE -> 'C'
+        java.lang.Short.TYPE -> 'S'
+        java.lang.Integer.TYPE -> 'I'
+        java.lang.Long.TYPE -> 'J'
+        java.lang.Float.TYPE -> 'F'
+        java.lang.Double.TYPE -> 'D'
+        else -> 'L'
     }
 
     private class HookUnavailable : RuntimeException()
@@ -67,11 +86,26 @@ internal object ZygiskHookBridge {
         prepare = { member ->
             val targetArt = nativeGetArtMethod(member)
             if (targetArt == 0L) throw HookUnavailable()
-            val pair = generateBridgePair(member)
+            val parameterTypes = HookContract.parameterTypesOf(member)
+            val isStatic = member is Method && Modifier.isStatic(member.modifiers)
+            val returnType = (member as? Method)?.returnType ?: Void.TYPE
+            val returnTypeCode = typeCodeOf(returnType)
+            val paramTypeCodes = String(CharArray(parameterTypes.size) { i -> typeCodeOf(parameterTypes[i]) })
+            val pair = generateBridgePair(parameterTypes, returnType, isStatic)
             val backupArt = nativeGetArtMethod(pair.backupMethod)
             val bridgeArt = nativeGetArtMethod(pair.bridgeMethod)
             if (backupArt == 0L || bridgeArt == 0L) throw HookUnavailable()
-            HookEntry(member, pair, targetArt, backupArt, bridgeArt)
+            HookEntry(
+                member = member,
+                pair = pair,
+                targetArt = targetArt,
+                backupArt = backupArt,
+                bridgeArt = bridgeArt,
+                isStatic = isStatic,
+                parameterTypes = parameterTypes,
+                returnTypeCode = returnTypeCode,
+                paramTypeCodes = paramTypeCodes,
+            )
         },
         install = { slot ->
             val entry = slot.value
@@ -136,12 +170,14 @@ internal object ZygiskHookBridge {
     }
 
     private fun invokeBackup(entry: HookEntry, thisObject: Any?, args: Array<Any?>): Any? {
-        HookContract.arguments(entry.member, args)
-        val self = if (Modifier.isStatic(entry.member.modifiers)) null else thisObject
+        HookContract.arguments(entry.member, entry.parameterTypes, args)
+        val self = if (entry.isStatic) null else thisObject
         return nativeInvokeBackup(
-            entry.backupMethod,
             entry.pair.backupId,
             entry.member.declaringClass,
+            entry.isStatic,
+            entry.returnTypeCode,
+            entry.paramTypeCodes,
             self,
             args,
         )
@@ -179,7 +215,7 @@ internal object ZygiskHookBridge {
 
         if (!param.isReturnEarly) {
             try {
-                val self = if (Modifier.isStatic(entry.member.modifiers)) null else param.thisObject
+                val self = if (entry.isStatic) null else param.thisObject
                 param.result = invokeBackup(entry, self, param.args)
             } catch (e: InvocationTargetException) {
                 param.throwable = e.targetException ?: e
@@ -208,7 +244,7 @@ internal object ZygiskHookBridge {
         private val entry: HookEntry,
     ) : HookChain, HookParam by param {
         override fun proceed(args: Array<Any?>): Any? {
-            val self = if (Modifier.isStatic(entry.member.modifiers)) null else param.thisObject
+            val self = if (entry.isStatic) null else param.thisObject
             return HookContract.original { invokeBackup(entry, self, args) }
         }
     }
@@ -227,13 +263,11 @@ internal object ZygiskHookBridge {
     @Suppress("UNCHECKED_CAST")
     private val OBJ_ARR = TypeId.get<Array<Any?>>("[Ljava/lang/Object;")
 
-    private fun generateBridgePair(target: Member): BridgePair {
-        val targetParams = HookContract.parameterTypesOf(target)
-        val targetReturn: Class<*> = when (target) {
-            is Method -> target.returnType
-            is Constructor<*> -> Void.TYPE
-            else -> Void.TYPE
-        }
+    private fun generateBridgePair(
+        targetParams: Array<Class<*>>,
+        targetReturn: Class<*>,
+        isStatic: Boolean,
+    ): BridgePair {
 
         val suffix = java.lang.Long.toHexString(bridgeCounter.incrementAndGet())
         val fqn = "me.teble.xposed.autodaily.hook.loader.zygisk.HkBr$suffix"
@@ -252,8 +286,6 @@ internal object ZygiskHookBridge {
         val rtType = TypeId.get<Any>("L$rtFqn;")
         @Suppress("UNCHECKED_CAST")
         val dispatchMid = rtType.getMethod(OBJ, "dispatch", TypeId.LONG, OBJ, OBJ_ARR) as MethodId<Any, Any>
-
-        val isStatic = target is Method && Modifier.isStatic(target.modifiers)
 
         val dexParamClasses = Array(targetParams.size) { i ->
             if (targetParams[i].isPrimitive) targetParams[i] else Any::class.java

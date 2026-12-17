@@ -27,7 +27,8 @@ int art_unhook_method(JNIEnv *env, uintptr_t target, uintptr_t backup);
 // Safely invoke a backup ArtMethod from Native code bypassing Java reflection receiver checks.
 // backup_id must be obtained before copying the target over the backup: indexed
 // JNI ID creation uses the method's original declaring-class array position.
-jobject art_invoke_backup(JNIEnv *env, jobject backup_method, jmethodID backup_id,
-                          jclass target_class, jobject this_object, jobjectArray args);
+jobject art_invoke_backup(JNIEnv *env, jmethodID backup_id, jclass target_class,
+                          jboolean is_static, jchar return_type, jstring param_types,
+                          jobject this_object, jobjectArray args);
 
 }  // namespace xa::zygisk
