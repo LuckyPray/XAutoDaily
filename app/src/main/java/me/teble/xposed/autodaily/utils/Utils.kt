@@ -11,12 +11,13 @@ import android.os.Build
 import android.webkit.URLUtil
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
-import me.teble.xposed.autodaily.hook.MainHook
+import me.teble.xposed.autodaily.hook.ModuleEntry
 import me.teble.xposed.autodaily.hook.base.moduleClassLoader
 import me.teble.xposed.autodaily.hook.base.modulePath
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.zip.ZipFile
 
 @Suppress("DEPRECATION")
 fun getAppVersionCode(context: Context, packageName: String): Long {
@@ -57,16 +58,30 @@ fun getAppIcon(context: Context, packageName: String): Bitmap? {
 }
 
 fun getTextFromAssets(classLoader: ClassLoader, fileName: String): String {
+    val assetEntry = "assets/$fileName"
     runCatching {
-        classLoader.getResourceAsStream("assets/$fileName").use { stream ->
-            val bis = BufferedInputStream(stream)
-            val bos = ByteArrayOutputStream()
-            val buffer = ByteArray(1024)
-            var len: Int
-            while (bis.read(buffer).also { len = it } != -1) {
-                bos.write(buffer, 0, len)
+        val stream = classLoader.getResourceAsStream(assetEntry)
+        if (stream != null) {
+            stream.use { s ->
+                val bis = BufferedInputStream(s)
+                val bos = ByteArrayOutputStream()
+                val buffer = ByteArray(1024)
+                var len: Int
+                while (bis.read(buffer).also { len = it } != -1) {
+                    bos.write(buffer, 0, len)
+                }
+                return String(bos.toByteArray(), StandardCharsets.UTF_8)
             }
-            return String(bos.toByteArray(), StandardCharsets.UTF_8)
+        }
+        if (modulePath.isNotEmpty()) {
+            ZipFile(modulePath).use { zip ->
+                val entry = zip.getEntry(assetEntry)
+                if (entry != null) {
+                    zip.getInputStream(entry).use { s ->
+                        return s.readBytes().toString(StandardCharsets.UTF_8)
+                    }
+                }
+            }
         }
     }.onFailure { LogUtil.e(it) }
     return ""
@@ -140,8 +155,11 @@ fun getArtApexVersion(context: Context): Long {
 }
 
 fun getModulePath(): String {
+    if (modulePath.isNotEmpty()) {
+        return modulePath
+    }
     runCatching {
-        return MainHook::class.java.classLoader!!
+        return ModuleEntry::class.java.classLoader!!
             .invoke("findResource", "AndroidManifest.xml")!!
             .invoke("getPath") as String
     }

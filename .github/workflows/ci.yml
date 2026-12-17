@@ -1,0 +1,188 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - dev
+      - master
+  pull_request:
+    branches:
+      - dev
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK, NDK and CMake components
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" \
+            "platforms;android-36" \
+            "platforms;android-32" \
+            "build-tools;36.0.0" \
+            "ndk;27.0.12077973" \
+            "cmake;3.22.1"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Xposed and Zygisk variants
+        run: ./gradlew :app:assembleXposedDebug :app:assembleXposedRelease :app:assembleZygiskDebug :app:assembleZygiskRelease --no-daemon --stacktrace
+
+      - name: Verify packaged artifacts
+        run: |
+          python3 - <<'PY'
+          import glob
+          import hashlib
+          import pathlib
+          import re
+          import struct
+          import subprocess
+          import tempfile
+          import zipfile
+
+          expected_entries = {
+              "module.prop",
+              "customize.sh",
+              "META-INF/com/google/android/update-binary",
+              "META-INF/com/google/android/updater-script",
+              "zygisk/arm64-v8a.so",
+              "xautodaily.apk",
+          }
+          lf_entries = [
+              "module.prop",
+              "customize.sh",
+              "META-INF/com/google/android/update-binary",
+              "META-INF/com/google/android/updater-script",
+          ]
+
+          zips = sorted(glob.glob("app/build/outputs/zygisk/debug/*.zip")) + sorted(
+              glob.glob("app/build/outputs/zygisk/release/*.zip")
+          )
+          assert len(zips) == 2, f"Expected 2 Zygisk ZIPs, found {zips}"
+
+          for zip_path in zips:
+              print(f"=== Inspecting Zygisk ZIP: {zip_path} ===")
+              with zipfile.ZipFile(zip_path, "r") as zf:
+                  names = set(zf.namelist())
+                  assert names == expected_entries, (
+                      f"Unexpected entries in {zip_path}: missing={expected_entries - names}, extra={names - expected_entries}"
+                  )
+                  assert not any(n.startswith("system/") for n in names), f"Mount directory leaked into {zip_path}"
+                  for lf_name in lf_entries:
+                      assert b"\r\n" not in zf.read(lf_name), f"CRLF in {lf_name} inside {zip_path}"
+
+                  so_bytes = zf.read("zygisk/arm64-v8a.so")
+                  apk_bytes = zf.read("xautodaily.apk")
+
+                  assert b"XAD_SEAL_SLOT_V1" not in so_bytes, f"Unsealed slot left in {zip_path}"
+                  bound_magic = b"XAD_SEAL_BOUNDV1"
+                  assert so_bytes.count(bound_magic) == 1, (
+                      f"Expected exactly 1 bound seal in {zip_path}, found {so_bytes.count(bound_magic)}"
+                  )
+                  seal_off = so_bytes.index(bound_magic)
+                  assert seal_off + 64 <= len(so_bytes), f"Truncated seal in {zip_path}"
+                  ver, flags, apk_size = struct.unpack_from("<IIQ", so_bytes, seal_off + 16)
+                  assert (ver, flags, apk_size) == (1, 1, len(apk_bytes)), (
+                      f"Seal metadata mismatch in {zip_path}: {(ver, flags, apk_size)} vs len={len(apk_bytes)}"
+                  )
+                  expected_sha = hashlib.sha256(apk_bytes).digest()
+                  actual_sha = so_bytes[seal_off + 32 : seal_off + 64]
+                  assert actual_sha == expected_sha, f"Seal SHA-256 mismatch in {zip_path}"
+
+                  with tempfile.NamedTemporaryFile(suffix=".so") as tmp:
+                      tmp.write(so_bytes)
+                      tmp.flush()
+                      hdr = subprocess.check_output(["readelf", "-h", tmp.name], text=True)
+                      assert "AArch64" in hdr, f"Not AArch64 ELF in {zip_path}"
+
+                  with tempfile.NamedTemporaryFile(suffix=".apk") as tmp_apk:
+                      tmp_apk.write(apk_bytes)
+                      tmp_apk.flush()
+                      with zipfile.ZipFile(tmp_apk.name, "r") as azf:
+                          apk_names = set(azf.namelist())
+                          dex_files = [n for n in apk_names if re.match(r"^classes\d*\.dex$", n)]
+                          assert dex_files, f"No dex files in xautodaily.apk ({zip_path})"
+                          so_files = sorted(n for n in apk_names if n.endswith(".so"))
+                          assert so_files == ["lib/arm64-v8a/libxa_native.so"], (
+                              f"Unexpected .so files in xautodaily.apk ({zip_path}): {so_files}"
+                          )
+                          assert "assets/xposed_init" not in apk_names
+                          assert azf.getinfo("resources.arsc").compress_type == zipfile.ZIP_STORED, (
+                              f"resources.arsc must remain uncompressed in xautodaily.apk ({zip_path})"
+                          )
+                          assert azf.getinfo("classes.dex").compress_type == zipfile.ZIP_DEFLATED, (
+                              f"classes.dex should be compressed in xautodaily.apk ({zip_path})"
+                          )
+
+          apks = sorted(glob.glob("app/build/outputs/apk/xposed/debug/*.apk")) + sorted(
+              glob.glob("app/release/XAutoDaily_*.apk")
+          )
+          assert len(apks) >= 2, f"Expected Xposed debug and release APKs, found {apks}"
+          for apk_path in apks:
+              print(f"=== Inspecting Xposed APK: {apk_path} ===")
+              with zipfile.ZipFile(apk_path, "r") as azf:
+                  apk_names = set(azf.namelist())
+                  assert "assets/xposed_init" in apk_names, f"Missing xposed_init in {apk_path}"
+                  so_files = sorted(n for n in apk_names if n.endswith(".so"))
+                  assert so_files == [
+                      "lib/arm64-v8a/libxa_native.so",
+                      "lib/armeabi-v7a/libxa_native.so",
+                      "lib/x86_64/libxa_native.so",
+                  ], f"Unexpected .so files in {apk_path}: {so_files}"
+
+          print("ALL_CI_ARTIFACTS_VERIFIED")
+          PY
+
+      - name: Upload Zygisk Debug module
+        uses: actions/upload-artifact@v4
+        with:
+          name: XAutoDaily-zygisk-debug
+          path: app/build/outputs/zygisk/debug/*.zip
+          if-no-files-found: error
+
+      - name: Upload Zygisk Release module
+        uses: actions/upload-artifact@v4
+        with:
+          name: XAutoDaily-zygisk-release
+          path: app/build/outputs/zygisk/release/*.zip
+          if-no-files-found: error
+
+      - name: Upload Xposed Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: XAutoDaily-xposed-debug
+          path: app/build/outputs/apk/xposed/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Xposed Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: XAutoDaily-xposed-release
+          path: app/release/XAutoDaily_*.apk
+          if-no-files-found: error

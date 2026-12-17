@@ -29,6 +29,37 @@ std::string getModulePath(JNIEnv *env) {
             env->ExceptionClear();
         }
     };
+    // Zygisk InMemoryDexClassLoader 场景下 findResource 不可用，优先读取 ModuleInfo.modulePath。
+    jclass cModuleInfo = env->FindClass("me/teble/xposed/autodaily/hook/base/ModuleInfo");
+    if (cModuleInfo != nullptr && !env->ExceptionCheck()) {
+        jfieldID fModulePath = env->GetStaticFieldID(cModuleInfo, "modulePath", "Ljava/lang/String;");
+        if (fModulePath != nullptr && !env->ExceptionCheck()) {
+            auto jPath = (jstring) env->GetStaticObjectField(cModuleInfo, fModulePath);
+            if (jPath != nullptr && !env->ExceptionCheck()) {
+                const char *raw = env->GetStringUTFChars(jPath, nullptr);
+                if (raw != nullptr) {
+                    std::string result(raw);
+                    env->ReleaseStringUTFChars(jPath, raw);
+                    env->DeleteLocalRef(jPath);
+                    env->DeleteLocalRef(cModuleInfo);
+                    if (!result.empty()) {
+                        LOGD("module path -> %s", result.c_str());
+                        return result;
+                    }
+                } else {
+                    clearOnError();
+                }
+            } else {
+                clearOnError();
+            }
+        } else {
+            clearOnError();
+        }
+        env->DeleteLocalRef(cModuleInfo);
+    } else {
+        clearOnError();
+    }
+
     // 使用仅依赖 Android SDK 且保留混淆名称的模块类，避免在无 Xposed API 的守护进程中 FindClass 失败。
     jclass cAnchor = env->FindClass("me/teble/xposed/autodaily/shizuku/NativeAlarmTimer");
     if (cAnchor == nullptr || env->ExceptionCheck()) {

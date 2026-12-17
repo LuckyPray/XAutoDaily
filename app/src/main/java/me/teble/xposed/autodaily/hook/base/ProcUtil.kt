@@ -24,9 +24,18 @@ object ProcUtil {
 
     val mPid: Int by lazy { Process.myPid() }
     val procName: String by lazy {
-        val activityManager = hostApp.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            runCatching { android.app.Application.getProcessName() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return@lazy it }
+        }
+        runCatching {
+            hostProcessName.takeIf { it.isNotBlank() }
+        }.getOrNull()?.let { return@lazy it }
+        val activityManager = hostApp.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         return@lazy runRetry(3) {
-            activityManager.runningAppProcesses.forEach {
+            activityManager?.runningAppProcesses?.forEach {
                 if (it.pid == mPid) {
                     return@runRetry it.processName
                 }

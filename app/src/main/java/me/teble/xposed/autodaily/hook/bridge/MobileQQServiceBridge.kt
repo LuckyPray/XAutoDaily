@@ -1,11 +1,11 @@
 package me.teble.xposed.autodaily.hook.bridge
 
 import cn.hutool.core.lang.reflect.MethodHandleUtil
-import com.github.kyuubiran.ezxhelper.utils.isPublic
 import com.tencent.common.app.AppInterface
 import com.tencent.qphone.base.remote.FromServiceMsg
 import com.tencent.qphone.base.remote.ToServiceMsg
 import me.teble.xposed.autodaily.hook.base.load
+import me.teble.xposed.autodaily.hook.core.isPublic
 import me.teble.xposed.autodaily.hook.function.base.FunctionInitException
 import me.teble.xposed.autodaily.hook.inject.BaseServlet
 import me.teble.xposed.autodaily.hook.inject.ServletPool

@@ -1,9 +1,9 @@
 package me.teble.xposed.autodaily.hook.function.impl
 
-import com.github.kyuubiran.ezxhelper.utils.buildJSONArray
-import com.github.kyuubiran.ezxhelper.utils.buildJSONObject
 import com.tencent.mobileqq.vashealth.websso.WebSSOAgent
 import me.teble.xposed.autodaily.config.MsfService
+import me.teble.xposed.autodaily.hook.core.buildJSONArray
+import me.teble.xposed.autodaily.hook.core.buildJSONObject
 import me.teble.xposed.autodaily.hook.function.base.BaseFunction
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil.currentUin
