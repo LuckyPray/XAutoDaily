@@ -31,19 +31,23 @@ import javax.net.ssl.SSLHandshakeException
 class GroupTaskFilterChain(
     val taskGroup: TaskGroup,
     private var pos: Int = 0,
-    private val filters: ImmutableList<GroupTaskFilter>
+    private val filters: ImmutableList<GroupTaskFilter>,
+    val targetTaskIds: Set<String>? = null,
 ) : FilterChain {
 
     companion object {
-        fun build(taskGroup: TaskGroup): FilterChain {
+        fun build(taskGroup: TaskGroup, targetTaskIds: Set<String>? = null): FilterChain {
             val builder = persistentListOf<GroupTaskFilter>().builder().apply {
                 add(GroupTaskCheckExecuteFilter())
                 add(GroupTaskPreFilter())
                 add(GroupTaskRelayBuilderFilter())
                 add(GroupTaskExecuteBasicFilter())
             }
-            val chain = GroupTaskFilterChain(taskGroup = taskGroup, filters = builder.build())
-            return chain
+            return GroupTaskFilterChain(
+                taskGroup = taskGroup,
+                filters = builder.build(),
+                targetTaskIds = targetTaskIds,
+            )
         }
     }
 

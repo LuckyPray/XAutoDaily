@@ -42,6 +42,13 @@ open class GroupSignInManager : BaseFunction(
             .syncRequest(request, TroopClockInServlet::class.java)
             ?: throw TaskTimeoutException("群签到 $groupUin 超时")
         val respBody = oidb_0xeb7.RspBody()
-        return OidbUtil.parseOIDBPkg(response, response.wupBuffer, respBody) == 0
+        val parseResult = OidbUtil.parseOIDBPkg(response, response.wupBuffer, respBody)
+        val retCode = respBody.signInWriteRsp.ret.code.get()
+        if (parseResult != 0 || retCode != 0) {
+            val retMsg = respBody.signInWriteRsp.ret.msg.get()
+            LogUtil.w("group signIn failed -> group=$groupUin, oidb=$parseResult, retCode=$retCode, retMsg=$retMsg")
+            return false
+        }
+        return true
     }
 }
