@@ -8,7 +8,6 @@ apiVersion = "13.1.5"
 byteBuddyAndroid = "1.18.8"
 dexmaker = "2.28.6"
 desugar_jdk_libs = "2.1.5"
-junit = "4.13.2"
 api = "82"
 flatbuffersJava = "23.5.26"
 hiddenapibypass = "6.1"
@@ -59,7 +58,6 @@ byte-buddy-android = { module = "net.bytebuddy:byte-buddy-android", version.ref 
 
 dexmaker = { module = "com.linkedin.dexmaker:dexmaker", version.ref = "dexmaker" }
 desugar_jdk_libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugar_jdk_libs" }
-junit = { module = "junit:junit", version.ref = "junit" }
 flatbuffers-java = { module = "com.google.flatbuffers:flatbuffers-java", version.ref = "flatbuffersJava" }
 hiddenapibypass = { module = "org.lsposed.hiddenapibypass:hiddenapibypass", version.ref = "hiddenapibypass" }
 kotlinx-collections-immutable = { module = "org.jetbrains.kotlinx:kotlinx-collections-immutable", version.ref = "kotlinxCollectionsImmutable" }

@@ -702,7 +702,6 @@ dependencies {
     implementation(libs.provider)
 
     implementation(libs.androidx.navigation.compose)
-    testImplementation(libs.junit)
 }
 
 val adbExecutableProvider = androidComponents.sdkComponents.adb

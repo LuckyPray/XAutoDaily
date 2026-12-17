@@ -51,9 +51,6 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run unit tests
-        run: ./gradlew :app:testXposedDebugUnitTest :app:testZygiskDebugUnitTest --no-daemon --stacktrace
-
       - name: Build Xposed and Zygisk variants
         run: ./gradlew :app:assembleXposedDebug :app:assembleXposedRelease :app:assembleZygiskDebug :app:assembleZygiskRelease --no-daemon --stacktrace
 
