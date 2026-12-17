@@ -1,6 +1,4 @@
 #include <dlfcn.h>
-#include <elf.h>
-#include <fcntl.h>
 #include <link.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -9,15 +7,15 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "zygisk/art/art_memory.h"
 #include "zygisk/logging/log.h"
+#include "zygisk/logging/log_file.h"
 #include "zygisk/plt/plt_hook.h"
 #include "zygisk/plt/plt_elf.h"
 
@@ -28,48 +26,9 @@ namespace {
 // R_AARCH64_GLOB_DAT / R_AARCH64_JUMP_SLOT relocation types (from
 // bits/elf_common.h): their GOT slots point at imported symbols.
 
-// Discover loaded libraries with the existing 50 ms poller.
+// Discover loaded libraries with staged polling.
 
 // ── 内存辅助（与 art_hook.cpp 中 WritableArtMethod 同一模式）──────────────────
-// 包含 `addr` 的映射的权限位，未映射返回 -1。
-// These are ELF load-bias + relocation offsets, not PAC-signed code pointers.
-int get_prot_for_addr(uintptr_t addr) {
-    int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    char buf[4096];
-    ssize_t n;
-    std::string data;
-    while ((n = read(fd, buf, sizeof(buf))) > 0) data.append(buf, static_cast<size_t>(n));
-    close(fd);
-    if (n < 0) return -1;
-
-    size_t pos = 0;
-    while (pos < data.size()) {
-        size_t eol = data.find('\n', pos);
-        if (eol == std::string::npos) eol = data.size();
-        const std::string line = data.substr(pos, eol - pos);
-        pos = eol + 1;
-
-        size_t dash = line.find('-');
-        if (dash == std::string::npos) continue;
-        uintptr_t start = strtoul(line.substr(0, dash).c_str(), nullptr, 16);
-        size_t sp1 = line.find(' ', dash);
-        if (sp1 == std::string::npos) continue;
-        size_t sp2 = line.find(' ', sp1 + 1);
-        if (sp2 == std::string::npos) continue;
-        uintptr_t end = strtoul(line.substr(dash + 1, sp1 - dash - 1).c_str(), nullptr, 16);
-        const std::string perms = line.substr(sp1 + 1, sp2 - sp1 - 1);
-        if (addr >= start && addr < end) {
-            int prot = 0;
-            if (perms.find('r') != std::string::npos) prot |= PROT_READ;
-            if (perms.find('w') != std::string::npos) prot |= PROT_WRITE;
-            if (perms.find('x') != std::string::npos) prot |= PROT_EXEC;
-            return prot;
-        }
-    }
-    return -1;
-}
-
 // 把包含 `addr` 的页改为可写，析构时恢复。
 class ScopedWritablePage {
 public:
@@ -78,7 +37,7 @@ public:
         if (page_size_long <= 0) return false;
         page_size_ = static_cast<size_t>(page_size_long);
         page_ = addr - addr % page_size_;
-        prot_ = get_prot_for_addr(page_);
+        prot_ = art_detail::get_prot_for_addr(page_);
         if (prot_ < 0 || !(prot_ & PROT_READ)) {
             LOGE("plt_hook: cannot read protection for %#lx", page_);
             return false;
@@ -175,12 +134,12 @@ int scan_cb(dl_phdr_info *info, size_t /*size*/, void *data) {
 
     // 匹配每个已注册 spec：目标库出现即改写其 GOT 槽位
     for (InternalSpec &is : g_specs) {
-        if (!is.ready) continue;  // 真实符号未解析成功，跳过（避免空指针）
+        if (!is.ready || is.patched) continue;  // 未就绪或已完成，跳过
         if (strstr(name, is.library.c_str()) == nullptr) continue;
         const bool first = !is.seen;
         is.seen = true;
         const int n = patch_got_symbol(info, is.symbol.c_str(), is.spec.hook_fn);
-        if (n > 0 && !is.patched) {
+        if (n > 0) {
             is.patched = true;
             g_pending.fetch_sub(1, std::memory_order_relaxed);
             LOGI("plt_hook: found %s (base=%#lx), patched %d %s GOT slot(s)", name,
@@ -191,29 +150,35 @@ int scan_cb(dl_phdr_info *info, size_t /*size*/, void *data) {
         }
     }
 
-    // 库名去重：新出现的库打 DEBUG 日志，便于发现目标库或其变体名
-    if (g_seen_libs.insert(name).second && ctx->log_new) {
+    // 库名去重：仅在启用调试日志时记录新出现的库
+    if (log_debug_enabled() && g_seen_libs.insert(name).second && ctx->log_new) {
         LOGD("plt_hook: lib loaded: %s", name);
     }
     return 0;
 }
 
 // 轮询线程：dl_iterate_phdr 是一次性遍历、不会在后续 dlopen 时回调，周期
-// 扫描作为唯一发现机制（50ms 粒度对 MSF 启动期的目标库足够及时）
+// 扫描作为唯一发现机制（前 5s 50ms 粒度覆盖 MSF 启动期，之后退避至 250ms/1000ms）
 void *poller_main(void *) {
-    constexpr int kPollIntervalMs = 50;
-    constexpr int kMaxPolls = 6000;  // 最长约 5 分钟
+    constexpr int kTimeoutSeconds = 300;
+    constexpr int kMaxPolls = 470;  // 100*50ms (5s) + 100*250ms (25s) + 270*1000ms (270s)
     ScanContext ctx{true};
     int polls = 0;
     while (g_pending.load(std::memory_order_relaxed) > 0 && polls < kMaxPolls) {
         dl_iterate_phdr(scan_cb, &ctx);
-        usleep(static_cast<useconds_t>(kPollIntervalMs) * 1000);
+        if (g_pending.load(std::memory_order_relaxed) == 0) break;
+        const int interval_ms = (polls < 100) ? 50 : (polls < 200 ? 250 : 1000);
+        usleep(static_cast<useconds_t>(interval_ms) * 1000);
         ++polls;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_scan_mutex);
+        std::set<std::string>().swap(g_seen_libs);
     }
     const std::size_t pending = g_pending.load(std::memory_order_relaxed);
     if (pending > 0) {
         LOGW("plt_hook: %zu hook spec(s) still unpatched after %d s, giving up",
-             pending, kPollIntervalMs * kMaxPolls / 1000);
+             pending, kTimeoutSeconds);
     }
     return nullptr;
 }
@@ -262,7 +227,11 @@ void install_plt_hooks(const PltHookSpec *specs, std::size_t count) {
     // 初始快照：目标库若已加载则直接 patch；未加载的交给轮询线程发现
     ScanContext ctx{false};
     dl_iterate_phdr(scan_cb, &ctx);
-    if (g_pending.load(std::memory_order_relaxed) == 0) return;
+    if (g_pending.load(std::memory_order_relaxed) == 0) {
+        std::lock_guard<std::mutex> lock(g_scan_mutex);
+        std::set<std::string>().swap(g_seen_libs);
+        return;
+    }
 
     pthread_t tid;
     if (pthread_create(&tid, nullptr, poller_main, nullptr) != 0) {
