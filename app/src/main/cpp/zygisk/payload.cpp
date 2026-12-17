@@ -146,9 +146,12 @@ bool read_dex_from_apk(JNIEnv *env, const std::string &apk_path,
 
     jclass zip_cls = env->FindClass("java/util/zip/ZipFile");
     jclass in_cls = env->FindClass("java/io/InputStream");
-    jclass baos_cls = env->FindClass("java/io/ByteArrayOutputStream");
-    if (zip_cls == nullptr || in_cls == nullptr || baos_cls == nullptr) {
+    jclass entry_cls = env->FindClass("java/util/zip/ZipEntry");
+    if (zip_cls == nullptr || in_cls == nullptr || entry_cls == nullptr) {
         env->ExceptionClear();
+        if (zip_cls != nullptr) env->DeleteLocalRef(zip_cls);
+        if (in_cls != nullptr) env->DeleteLocalRef(in_cls);
+        if (entry_cls != nullptr) env->DeleteLocalRef(entry_cls);
         LOGE("read_dex_from_apk: classes not found");
         return false;
     }
@@ -161,13 +164,13 @@ bool read_dex_from_apk(JNIEnv *env, const std::string &apk_path,
     jmethodID zip_close = env->GetMethodID(zip_cls, "close", "()V");
     jmethodID read = env->GetMethodID(in_cls, "read", "([B)I");
     jmethodID in_close = env->GetMethodID(in_cls, "close", "()V");
-    jmethodID baos_ctor = env->GetMethodID(baos_cls, "<init>", "()V");
-    jmethodID baos_write = env->GetMethodID(baos_cls, "write", "([BII)V");
-    jmethodID to_byte_array = env->GetMethodID(baos_cls, "toByteArray", "()[B");
+    jmethodID get_size = env->GetMethodID(entry_cls, "getSize", "()J");
+    env->DeleteLocalRef(in_cls);
+    env->DeleteLocalRef(entry_cls);
     if (zip_ctor == nullptr || get_entry == nullptr || get_input == nullptr ||
-        zip_close == nullptr || read == nullptr || in_close == nullptr ||
-        baos_ctor == nullptr || baos_write == nullptr || to_byte_array == nullptr) {
+        zip_close == nullptr || read == nullptr || in_close == nullptr || get_size == nullptr) {
         env->ExceptionClear();
+        env->DeleteLocalRef(zip_cls);
         LOGE("read_dex_from_apk: methods not found");
         return false;
     }
@@ -175,98 +178,111 @@ bool read_dex_from_apk(JNIEnv *env, const std::string &apk_path,
     jstring j_path = env->NewStringUTF(apk_path.c_str());
     if (j_path == nullptr) {
         env->ExceptionClear();
+        env->DeleteLocalRef(zip_cls);
         return false;
     }
     jobject zip = env->NewObject(zip_cls, zip_ctor, j_path);
     env->DeleteLocalRef(j_path);
-    if (zip == nullptr) {
+    env->DeleteLocalRef(zip_cls);
+    if (zip == nullptr || env->ExceptionCheck()) {
         env->ExceptionClear();
+        if (zip != nullptr) env->DeleteLocalRef(zip);
         LOGE("read_dex_from_apk: cannot open %s", apk_path.c_str());
         return false;
     }
 
     jbyteArray j_buf = env->NewByteArray(64 * 1024);
-    if (j_buf == nullptr) {
+    if (j_buf == nullptr || env->ExceptionCheck()) {
         env->ExceptionClear();
+        if (j_buf != nullptr) env->DeleteLocalRef(j_buf);
+        env->CallVoidMethod(zip, zip_close);
+        if (env->ExceptionCheck()) env->ExceptionClear();
         env->DeleteLocalRef(zip);
         return false;
     }
 
+    constexpr jlong MAX_DEX_ENTRY_BYTES = 128LL * 1024 * 1024;
+    bool failed = false;
     for (size_t n = 1; n <= MAX_DEX_FILES; ++n) {
         std::string name = (n == 1) ? "classes.dex" : "classes" + std::to_string(n) + ".dex";
         jstring j_name = env->NewStringUTF(name.c_str());
         if (j_name == nullptr) {
             env->ExceptionClear();
+            failed = true;
             break;
         }
         jobject entry = env->CallObjectMethod(zip, get_entry, j_name);
         env->DeleteLocalRef(j_name);
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
+            failed = true;
             break;
         }
         if (entry == nullptr) break;  // no more dex files
+
+        jlong entry_size = env->CallLongMethod(entry, get_size);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            env->DeleteLocalRef(entry);
+            failed = true;
+            break;
+        }
         jobject input = env->CallObjectMethod(zip, get_input, entry);
         env->DeleteLocalRef(entry);
-        if (env->ExceptionCheck()) {
+        if (env->ExceptionCheck() || input == nullptr) {
             env->ExceptionClear();
+            if (input != nullptr) env->DeleteLocalRef(input);
+            failed = true;
             break;
         }
-        if (input == nullptr) break;
 
-        jobject baos = env->NewObject(baos_cls, baos_ctor);
-        if (baos == nullptr) {
-            env->ExceptionClear();
+        if (entry_size > MAX_DEX_ENTRY_BYTES) {
+            LOGE("read_dex_from_apk: %s declared size too large (%lld)",
+                 name.c_str(), static_cast<long long>(entry_size));
+            env->CallVoidMethod(input, in_close);
+            if (env->ExceptionCheck()) env->ExceptionClear();
             env->DeleteLocalRef(input);
+            failed = true;
             break;
         }
-        bool read_ok = true;
-        jint nread;
-        while ((nread = env->CallIntMethod(input, read, j_buf)) > 0) {
-            if (env->ExceptionCheck()) {
-                env->ExceptionClear();
-                read_ok = false;
-                break;
-            }
-            env->CallVoidMethod(baos, baos_write, j_buf, 0, nread);
-            if (env->ExceptionCheck()) {
-                env->ExceptionClear();
-                read_ok = false;
-                break;
-            }
+
+        std::vector<uint8_t> dex;
+        if (entry_size > 0) {
+            dex.reserve(static_cast<size_t>(entry_size));
         }
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            read_ok = false;
+
+        bool read_ok = true;
+        while (true) {
+            jint nread = env->CallIntMethod(input, read, j_buf);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                read_ok = false;
+                break;
+            }
+            if (nread < 0) break;
+            if (nread == 0) continue;
+
+            const auto chunk = static_cast<size_t>(nread);
+            if (chunk > static_cast<size_t>(MAX_DEX_ENTRY_BYTES) - dex.size()) {
+                LOGE("read_dex_from_apk: %s exceeds maximum DEX size", name.c_str());
+                read_ok = false;
+                break;
+            }
+            const size_t prev = dex.size();
+            dex.resize(prev + chunk);
+            env->GetByteArrayRegion(j_buf, 0, nread, reinterpret_cast<jbyte *>(dex.data() + prev));
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                read_ok = false;
+                break;
+            }
         }
         env->CallVoidMethod(input, in_close);
         if (env->ExceptionCheck()) env->ExceptionClear();
         env->DeleteLocalRef(input);
 
-        if (!read_ok) {
-            env->DeleteLocalRef(baos);
-            break;
-        }
-        jbyteArray bytes = static_cast<jbyteArray>(
-                env->CallObjectMethod(baos, to_byte_array));
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            env->DeleteLocalRef(baos);
-            break;
-        }
-        env->DeleteLocalRef(baos);
-        if (bytes == nullptr) break;
-
-        jsize len = env->GetArrayLength(bytes);
-        if (len <= 0) {
-            env->DeleteLocalRef(bytes);
-            break;
-        }
-        std::vector<uint8_t> dex(static_cast<size_t>(len));
-        env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte *>(dex.data()));
-        env->DeleteLocalRef(bytes);
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
+        if (!read_ok || dex.empty()) {
+            failed = true;
             break;
         }
         out->push_back(std::move(dex));
@@ -276,6 +292,10 @@ bool read_dex_from_apk(JNIEnv *env, const std::string &apk_path,
     env->CallVoidMethod(zip, zip_close);
     if (env->ExceptionCheck()) env->ExceptionClear();
     env->DeleteLocalRef(zip);
+    if (failed) {
+        out->clear();
+        return false;
+    }
     return !out->empty();
 }
 
