@@ -6,6 +6,7 @@
 #include "zygisk/art/elf_util.h"
 
 namespace xa::zygisk::art_detail {
+class MemoryMapSnapshot;
 inline constexpr uint32_t ACC_PUBLIC = 0x0001;
 inline constexpr uint32_t ACC_PRIVATE = 0x0002;
 inline constexpr uint32_t ACC_PROTECTED = 0x0004;
@@ -57,8 +58,8 @@ struct RuntimeState {
     BoxCache boxes;
 };
 RuntimeState &state();
-bool probe_layout(JNIEnv *env, MethodLayout *result);
+bool probe_layout(JNIEnv *env, const MemoryMapSnapshot &maps, MethodLayout *result);
 bool resolve_symbols(JNIEnv *env, const ArtLibrary &art, const MethodLayout &layout,
-                     RuntimeSymbols *result);
+                     const MemoryMapSnapshot &maps, RuntimeSymbols *result);
 bool init_box_cache(JNIEnv *env, BoxCache *out);
 } // namespace xa::zygisk::art_detail

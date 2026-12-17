@@ -31,8 +31,8 @@ bool init_reflection_fields(JNIEnv *env, MethodLayout &layout) {
 // Any ambiguity fails the probe and the caller refuses to hook: writing at a
 // guessed offset would corrupt neighbouring ArtMethods and turn into
 // "GC tried to mark invalid reference" crashes.
-bool probe_art_method_layout(JNIEnv *env, const MethodLayout &layout, size_t *method_size, size_t *flags_offset,
-                             uintptr_t *entry_point_out) {
+bool probe_art_method_layout(JNIEnv *env, const MemoryMapSnapshot &maps, const MethodLayout &layout,
+                             size_t *method_size, size_t *flags_offset, uintptr_t *entry_point_out) {
     jclass throwable = env->FindClass("java/lang/Throwable");
     jclass clazz = env->FindClass("java/lang/Class");
     if (throwable == nullptr || clazz == nullptr) {
@@ -127,8 +127,8 @@ bool probe_art_method_layout(JNIEnv *env, const MethodLayout &layout, size_t *me
     }
 
     for (jsize i = 0; i < n; ++i) {
-        const int first = get_prot_for_addr(arts[i]);
-        const int last = get_prot_for_addr(arts[i] + delta - 1);
+        const int first = maps.protection(arts[i]);
+        const int last = maps.protection(arts[i] + delta - 1);
         if (first < 0 || last < 0 || !(first & PROT_READ) || !(last & PROT_READ)) {
             LOGE("probe_art_method_layout: unreadable constructor span");
             return false;
@@ -239,7 +239,7 @@ bool probe_art_method_layout(JNIEnv *env, const MethodLayout &layout, size_t *me
         for (jsize i = 0; i < n; ++i) {
             uintptr_t v = 0;
             memcpy(&v, reinterpret_cast<const void *>(arts[i] + off), sizeof(v));
-            if (!is_executable_address(v)) {
+            if (!maps.executable(v)) {
                 all = false;
                 break;
             }
@@ -273,7 +273,7 @@ bool probe_art_method_layout(JNIEnv *env, const MethodLayout &layout, size_t *me
 }
 
 } // namespace
-bool probe_layout(JNIEnv *env, MethodLayout *result) {
+bool probe_layout(JNIEnv *env, const MemoryMapSnapshot &maps, MethodLayout *result) {
     MethodLayout layout;
     // 2. Probe reflection field IDs.
     if (!init_reflection_fields(env, layout)) {
@@ -284,7 +284,7 @@ bool probe_layout(JNIEnv *env, MethodLayout *result) {
     // 3. Probe ArtMethod layout.
     size_t method_size = 0, flags_offset = 0;
     uintptr_t probed_ep = 0;
-    if (!probe_art_method_layout(env, layout, &method_size, &flags_offset, &probed_ep)) {
+    if (!probe_art_method_layout(env, maps, layout, &method_size, &flags_offset, &probed_ep)) {
         LOGE("art_hook_init: failed to probe ArtMethod layout");
         return false;
     }
@@ -301,7 +301,7 @@ bool probe_layout(JNIEnv *env, MethodLayout *result) {
     // executable memory. A wrong method_size would place the offset inside a
     // neighbouring object (e.g. a heap pointer), and later entry-point writes
     // would then corrupt that object instead of the ArtMethod.
-    if (!is_executable_address(probed_ep)) {
+    if (!maps.executable(probed_ep)) {
         LOGE("art_hook_init: probed entry point %#lx at offset %zu is not executable",
              probed_ep, entry_point_offset);
         return false;

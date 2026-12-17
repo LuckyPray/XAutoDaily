@@ -1,4 +1,5 @@
 #include "zygisk/art/art_hook.h"
+#include "zygisk/art/art_memory.h"
 #include "zygisk/art/art_runtime.h"
 #include "zygisk/art/trampoline.h"
 #include "zygisk/logging/log.h"
@@ -30,9 +31,10 @@ bool art_hook_init(JNIEnv *env) {
         LOGE("art_hook_init: libart.so not found");
         return false;
     }
+    const MemoryMapSnapshot maps;
     MethodLayout layout;
     RuntimeSymbols symbols;
-    if (!probe_layout(env, &layout) || !resolve_symbols(env, art, layout, &symbols)) return false;
+    if (!probe_layout(env, maps, &layout) || !resolve_symbols(env, art, layout, maps, &symbols)) return false;
     if (!TrampolinePool::instance()->is_ready()) {
         LOGE("art_hook_init: TrampolinePool unavailable");
         return false;
