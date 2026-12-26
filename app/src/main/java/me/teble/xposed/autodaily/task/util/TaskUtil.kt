@@ -68,6 +68,7 @@ object TaskUtil {
         } else {
             LogUtil.i("检测到任务中断，可能是执行过程中异常退出导致，从上次位置（index: ${status.reqCount}）执行继续执行")
         }
+        var executedAny = false
         for (cnt in 0 until repeatNum) {
             TaskRunControl.ensureActive()
             // 执行依赖任务
@@ -106,8 +107,11 @@ object TaskUtil {
                 if (task.isBasic || task.isRelayTask) 0 else status.reqCount % requests.size
             for (i in startIdx until requests.size) {
                 TaskRunControl.ensureActive()
-                Thread.sleep((task.delay * 1000).toLong())
-                TaskRunControl.ensureActive()
+                if (executedAny && task.delay > 0) {
+                    Thread.sleep((task.delay * 1000).toLong())
+                    TaskRunControl.ensureActive()
+                }
+                executedAny = true
                 val response = taskReqUtil.executor(requests[i])
                 TaskRunControl.ensureActive()
                 val result = handleCallback(response, task, env)
