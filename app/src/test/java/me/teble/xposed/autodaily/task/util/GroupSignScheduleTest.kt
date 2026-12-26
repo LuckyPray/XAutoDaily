@@ -149,6 +149,29 @@ class GroupSignScheduleTest {
     }
 
     @Test
+    fun `diffPreciseSchedules reports only added updated and removed schedules`() {
+        val current = linkedMapOf(
+            "precise_group_sign_g#keep" to "0 0 0 * * *",
+            "precise_group_sign_g#update" to "5 0 8 * * *",
+            "precise_group_sign_g#remove" to "10 30 9 * * *",
+        )
+        val desired = linkedMapOf(
+            "precise_group_sign_g#keep" to "0 0 0 * * *",
+            "precise_group_sign_g#update" to "15 0 8 * * *",
+            "precise_group_sign_g#add" to "20 5 12 * * *",
+        )
+        val diff = diffPreciseSchedules(current, desired)
+        assertEquals(listOf("precise_group_sign_g#remove"), diff.removed)
+        assertEquals(mapOf("precise_group_sign_g#update" to "15 0 8 * * *"), diff.updated)
+        assertEquals(mapOf("precise_group_sign_g#add" to "20 5 12 * * *"), diff.added)
+
+        val unchanged = diffPreciseSchedules(desired, desired)
+        assertTrue(unchanged.removed.isEmpty())
+        assertTrue(unchanged.updated.isEmpty())
+        assertTrue(unchanged.added.isEmpty())
+    }
+
+    @Test
     fun `TaskScheduleEvents notifies all registered listeners cleanly`() {
         var first = 0
         var second = 0

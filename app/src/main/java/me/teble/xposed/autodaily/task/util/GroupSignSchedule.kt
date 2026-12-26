@@ -41,6 +41,29 @@ internal fun applySecondToCron(cron: String, second: Int): String {
     }
 }
 
+internal data class PreciseScheduleDiff(
+    val removed: List<String>,
+    val added: Map<String, String>,
+    val updated: Map<String, String>,
+)
+
+internal fun diffPreciseSchedules(
+    current: Map<String, String>,
+    desired: Map<String, String>,
+): PreciseScheduleDiff {
+    val removed = current.keys.filter { it !in desired }
+    val added = linkedMapOf<String, String>()
+    val updated = linkedMapOf<String, String>()
+    desired.forEach { (scheduleId, cron) ->
+        val existing = current[scheduleId]
+        when {
+            existing == null -> added[scheduleId] = cron
+            existing != cron -> updated[scheduleId] = cron
+        }
+    }
+    return PreciseScheduleDiff(removed = removed, added = added, updated = updated)
+}
+
 internal fun computeTaskCheckAt(
     due: Boolean,
     blocked: Boolean,

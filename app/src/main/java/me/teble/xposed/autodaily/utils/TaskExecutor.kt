@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import me.teble.xposed.autodaily.hook.base.moduleLoadInit
+import me.teble.xposed.autodaily.hook.function.proxy.FunctionPool
 import me.teble.xposed.autodaily.hook.notification.XANotification
 import me.teble.xposed.autodaily.hook.utils.HostAccountSession
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
@@ -19,11 +20,13 @@ import me.teble.xposed.autodaily.hook.utils.ToastUtil
 import me.teble.xposed.autodaily.shizuku.HostDaemonClient
 import me.teble.xposed.autodaily.shizuku.WakeProtocol
 import me.teble.xposed.autodaily.task.cron.CronUtil
+import me.teble.xposed.autodaily.task.cron.pattent.CronPattern
 import me.teble.xposed.autodaily.task.filter.GroupTaskFilterChain
 import me.teble.xposed.autodaily.task.model.TaskGroup
 import me.teble.xposed.autodaily.task.model.TaskProperties
 import me.teble.xposed.autodaily.task.util.ConfigUtil
 import me.teble.xposed.autodaily.task.util.TaskUtil
+import me.teble.xposed.autodaily.task.util.diffPreciseSchedules
 import me.teble.xposed.autodaily.task.util.formatDate
 import me.teble.xposed.autodaily.task.util.isPreciseGroupSignTask
 import me.teble.xposed.autodaily.ui.ConfUnit
@@ -57,8 +60,10 @@ object TaskExecutor {
     }
     private val runtimeTasks = mutableSetOf<TaskGroup>()
     private val preciseScheduleLock = Any()
-    private val preciseGroupSignScheduleIds = mutableSetOf<String>()
+    private val preciseGroupSignSchedules = mutableMapOf<String, String>()
     private val scheduleListenerInstalled = AtomicBoolean(false)
+    private val groupSignInWarmedUp = AtomicBoolean(false)
+    private val groupSignInWarmupRunning = AtomicBoolean(false)
 
     private data class Trigger(
         val account: HostAccountSession,
@@ -158,7 +163,9 @@ object TaskExecutor {
             previous.control.cancel(TaskRunControl.ACCOUNT_CHANGED)
             if (trigger.userExec) ToastUtil.send("等待上一账号签到结束后自动开始")
         } else if (queuedPending) {
-            LogUtil.i("本账号已有任务执行中，已排队后续触发 tasks=${trigger.targetTaskIds?.joinToString(",") ?: "ALL"}")
+            val activeLabel = previous.trigger.targetTaskIds?.joinToString(",") ?: "ALL"
+            val incomingLabel = trigger.targetTaskIds?.joinToString(",") ?: "ALL"
+            LogUtil.i("本账号已有任务执行中(tasks=$activeLabel)，已排队后续触发 tasks=$incomingLabel")
             if (trigger.userExec) ToastUtil.send("等待当前精准打卡结束后自动开始")
         } else if (trigger.userExec) {
             ToastUtil.send("已有任务正在执行")
@@ -361,22 +368,76 @@ object TaskExecutor {
         } else {
             emptyList()
         }
+        val desiredCrons = linkedMapOf<String, String>()
+        val taskIdByScheduleId = hashMapOf<String, String>()
+        schedules.forEach { (groupId, taskId, cron) ->
+            val scheduleId = "$PRECISE_GROUP_SIGN_PREFIX$groupId#$taskId"
+            if (scheduleId !in desiredCrons) {
+                desiredCrons[scheduleId] = cron
+                taskIdByScheduleId[scheduleId] = taskId
+            }
+        }
         synchronized(preciseScheduleLock) {
             if (!CronUtil.scheduler.isStarted) {
                 return
             }
-            preciseGroupSignScheduleIds.forEach {
-                CronUtil.remove(it)
+            val diff = diffPreciseSchedules(preciseGroupSignSchedules, desiredCrons)
+            if (diff.removed.isEmpty() && diff.added.isEmpty() && diff.updated.isEmpty()) {
+                return@synchronized
             }
-            preciseGroupSignScheduleIds.clear()
-            schedules.forEach { (groupId, taskId, cron) ->
-                val scheduleId = "$PRECISE_GROUP_SIGN_PREFIX$groupId#$taskId"
-                if (preciseGroupSignScheduleIds.add(scheduleId)) {
-                    CronUtil.schedule(scheduleId, cron) {
-                        handler.obtainMessage(PRECISE_GROUP_SIGN_EXEC, taskId).sendToTarget()
+            diff.removed.forEach { scheduleId ->
+                CronUtil.remove(scheduleId)
+                preciseGroupSignSchedules.remove(scheduleId)
+                LogUtil.i("移除群打卡精准调度 -> $scheduleId")
+            }
+            diff.updated.forEach { (scheduleId, cron) ->
+                val taskId = taskIdByScheduleId.getValue(scheduleId)
+                runCatching {
+                    val pattern = CronPattern(cron)
+                    val updated = CronUtil.scheduler.taskTable.updatePattern(scheduleId, pattern)
+                    if (!updated) {
+                        CronUtil.remove(scheduleId)
+                        CronUtil.schedule(scheduleId, cron) {
+                            handler.obtainMessage(PRECISE_GROUP_SIGN_EXEC, taskId).sendToTarget()
+                        }
                     }
-                    LogUtil.i("注册群打卡精准调度 -> $taskId, cron=$cron")
+                    preciseGroupSignSchedules[scheduleId] = cron
+                    LogUtil.i("更新群打卡精准调度 -> $taskId, cron=$cron")
+                }.onFailure {
+                    LogUtil.e(it, "更新群打卡精准 Cron 失败 -> $taskId, cron=$cron")
                 }
+            }
+            diff.added.forEach { (scheduleId, cron) ->
+                val taskId = taskIdByScheduleId.getValue(scheduleId)
+                CronUtil.schedule(scheduleId, cron) {
+                    handler.obtainMessage(PRECISE_GROUP_SIGN_EXEC, taskId).sendToTarget()
+                }
+                preciseGroupSignSchedules[scheduleId] = cron
+                LogUtil.i("注册群打卡精准调度 -> $taskId, cron=$cron")
+            }
+        }
+        if (desiredCrons.isNotEmpty()) {
+            warmUpGroupSignInAsync()
+        }
+    }
+
+    private fun warmUpGroupSignInAsync() {
+        if (groupSignInWarmedUp.get() || !groupSignInWarmupRunning.compareAndSet(false, true)) {
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            try {
+                withTimeout(WakeProtocol.BOOTSTRAP_MS) { while (!moduleLoadInit) delay(200) }
+                // 预初始化 FunctionPool，避免首个群打卡请求承担 ByteBuddy 代理生成耗时。
+                FunctionPool.groupSignInManager
+                groupSignInWarmedUp.set(true)
+                LogUtil.d("群打卡功能代理预热完成")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                LogUtil.w("预热群打卡功能失败，将在执行时按需初始化: ${e.message}")
+            } finally {
+                groupSignInWarmupRunning.set(false)
             }
         }
     }
