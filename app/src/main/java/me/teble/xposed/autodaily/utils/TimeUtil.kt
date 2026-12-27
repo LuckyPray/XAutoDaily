@@ -12,6 +12,7 @@ import java.util.Date
 
 object TimeUtil {
 
+    @Volatile
     private var timeDiff: Long = 0
 
     private val diff: Long
@@ -26,24 +27,47 @@ object TimeUtil {
     }
 
     fun init() {
-        val networkTime = getNetworkTime()
-        LogUtil.d("networkTime: $networkTime")
-        networkTime?.let {
-            timeDiff = it - getCNTime()
+        val sntpSample = SntpClient.queryBestSample()
+        if (sntpSample != null) {
+            timeDiff = sntpSample.offsetMs
             ConfUnit.cnTimeDiff = timeDiff
-        } ?: run {
-            timeDiff = ConfUnit.cnTimeDiff
+            LogUtil.i(
+                "时间校准完成 [SNTP ${sntpSample.server}] " +
+                    "stratum=${sntpSample.stratum} rtt=${sntpSample.rttMs}ms offset=${timeDiff}ms"
+            )
+            return
         }
+        val httpFallback = queryHttpFallbackOffset()
+        if (httpFallback != null) {
+            val (rawOffset, rttMs) = httpFallback
+            timeDiff = SntpClient.filterHttpFallbackOffset(rawOffset)
+            ConfUnit.cnTimeDiff = timeDiff
+            LogUtil.i(
+                "时间校准完成 [HTTP fallback] rawOffset=${rawOffset}ms rtt=${rttMs}ms applied=${timeDiff}ms"
+            )
+            return
+        }
+        timeDiff = ConfUnit.cnTimeDiff
+        LogUtil.w("时间校准失败，沿用缓存偏移 offset=${timeDiff}ms")
     }
 
-    private fun getNetworkTime(): Long? {
-        return runRetry(3) {
-            val url = URL("http://www.baidu.com")
-            val uc = url.openConnection() as HttpURLConnection
-            uc.connectTimeout = 2000
-            uc.connect()
-            // 避免时间误差
-            if (uc.date == 0L) null else uc.date + 500
+    private fun queryHttpFallbackOffset(): Pair<Long, Long>? {
+        return runRetry(2) {
+            val uc = URL("http://www.baidu.com").openConnection() as HttpURLConnection
+            try {
+                uc.requestMethod = "HEAD"
+                uc.connectTimeout = 2_000
+                uc.readTimeout = 2_000
+                val tStartWall = System.currentTimeMillis()
+                val tStartMono = System.nanoTime()
+                uc.connect()
+                val serverDate = uc.date
+                val rttMs = ((System.nanoTime() - tStartMono) + 500_000L) / 1_000_000L
+                if (serverDate == 0L || rttMs < 0L) null
+                else (serverDate + 500L - (tStartWall + rttMs / 2L)) to rttMs
+            } finally {
+                uc.disconnect()
+            }
         }
     }
 

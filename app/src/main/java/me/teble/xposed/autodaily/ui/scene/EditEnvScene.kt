@@ -34,6 +34,8 @@ import me.teble.xposed.autodaily.hook.utils.ToastUtil
 import me.teble.xposed.autodaily.task.model.Task
 import me.teble.xposed.autodaily.task.util.ConfigUtil
 import me.teble.xposed.autodaily.task.util.EnvFormatUtil
+import me.teble.xposed.autodaily.task.util.SECOND_ENV_NAME
+import me.teble.xposed.autodaily.task.util.editableEnvsFor
 import me.teble.xposed.autodaily.ui.LocalHostAccount
 import me.teble.xposed.autodaily.ui.LocalHostAccountReady
 import me.teble.xposed.autodaily.ui.composable.DatePicker
@@ -52,6 +54,7 @@ import me.teble.xposed.autodaily.ui.setVariable
 import me.teble.xposed.autodaily.ui.theme.DisabledAlpha
 import me.teble.xposed.autodaily.ui.theme.XAutodailyTheme.colors
 import me.teble.xposed.autodaily.utils.LogUtil
+import me.teble.xposed.autodaily.utils.TaskScheduleEvents
 
 @Composable
 fun EditEnvScene(
@@ -100,7 +103,7 @@ fun EditEnvScene(
             if (loadedTask == null) {
                 loadError = "未找到该任务，请返回并更新配置"
             } else {
-                val envs = loadedTask.envs.orEmpty().filter { it.isEditable }
+                val envs = editableEnvsFor(loadedTask)
                 val (storedValues, defaultValues) = withContext(Dispatchers.IO) {
                     QApplicationUtil.withAccount(account) {
                         val stored = envs.associate { it.name to loadedTask.getVariable(it.name, "") }
@@ -149,15 +152,18 @@ fun EditEnvScene(
             return@LaunchedEffect
         }
         if (currentTask != null && values != null && currentAccount != null && draftUin == currentAccount.uin) {
-            values = HashMap(applyTaskEnvSelection(currentTask.envs.orEmpty(), values.orEmpty(), result.take(3)))
+            values = HashMap(applyTaskEnvSelection(editableEnvsFor(currentTask), values.orEmpty(), result.take(3)))
             savedStateHandle[TASK_ENV_SELECTION_RESULT] = null
         }
     }
 
-    val envs = task?.envs.orEmpty().filter { it.isEditable }
+    val envs = task?.let(::editableEnvsFor).orEmpty()
     val time = if (task?.isCronTask == true) taskTime(envs, values.orEmpty(), defaults) else null
     val inputEnvs = if (time != null) {
-        envs.filterNot { it.name == "hour" || it.name == "minute" }
+        envs.filterNot {
+            it.name == "hour" || it.name == "minute" ||
+                (time.second != null && it.name == SECOND_ENV_NAME)
+        }
     } else envs
     val palette = colors
     XaScaffold(
@@ -193,12 +199,13 @@ fun EditEnvScene(
                                 // Cron 计算会枚举秒级匹配，放在后台线程执行以避免阻塞主线程。
                                 val normalized = withContext(Dispatchers.IO) {
                                     QApplicationUtil.withAccount(currentAccount) {
-                                        val timeChanged = snapshotEnvs.filter { it.name == "hour" || it.name == "minute" }
-                                            .any { env ->
-                                                val fallback = snapshotDefaults[env.name].orEmpty()
-                                                currentTask.getVariable(env.name, fallback) !=
-                                                    draft[env.name].orEmpty().ifEmpty { fallback }
-                                            }
+                                        val timeChanged = snapshotEnvs.filter {
+                                            it.name == "hour" || it.name == "minute" || it.name == SECOND_ENV_NAME
+                                        }.any { env ->
+                                            val fallback = snapshotDefaults[env.name].orEmpty()
+                                            currentTask.getVariable(env.name, fallback) !=
+                                                draft[env.name].orEmpty().ifEmpty { fallback }
+                                        }
                                         val errors = saveTaskEnvValues(snapshotEnvs, draft) { name, value ->
                                             currentTask.setVariable(name, value)
                                         }
@@ -207,6 +214,7 @@ fun EditEnvScene(
                                         } else {
                                             if (currentTask.isCronTask && timeChanged) {
                                                 currentTask.nextShouldExecTime = ConfigUtil.computeNextExecTime(currentTask)
+                                                TaskScheduleEvents.changed()
                                             }
                                             HashMap(snapshotEnvs.associate {
                                                 it.name to normalizeTaskEnvValue(it, draft[it.name].orEmpty())
@@ -326,8 +334,9 @@ fun EditEnvScene(
                     item(key = "task-execution-time") {
                         SmallTitle("执行时间", Modifier.padding(start = 16.dp, top = 8.dp))
                         DatePicker(
-                            hour = time.first,
-                            minute = time.second,
+                            hour = time.hour,
+                            minute = time.minute,
+                            second = time.second,
                             enabled = !saving,
                             onScrollingChanged = { timeScrolling = it },
                         ) { duration ->
@@ -335,15 +344,26 @@ fun EditEnvScene(
                             values = HashMap(values.orEmpty()).apply {
                                 put("hour", duration.inWholeHours.toString())
                                 put("minute", (duration.inWholeMinutes % 60).toString())
+                                if (time.second != null) {
+                                    put(SECOND_ENV_NAME, (duration.inWholeSeconds % 60).toString())
+                                }
                             }
                         }
-                        envs.filter { it.name == "hour" || it.name == "minute" }.forEach { env ->
+                        envs.filter {
+                            it.name == "hour" || it.name == "minute" ||
+                                (time.second != null && it.name == SECOND_ENV_NAME)
+                        }.forEach { env ->
                             val value = values?.get(env.name).orEmpty()
                             taskEnvValueError(env, value)
                                 ?.takeIf { saveAttempted || value.isNotEmpty() }
                                 ?.let { error ->
+                                    val label = when (env.name) {
+                                        "hour" -> "小时"
+                                        "minute" -> "分钟"
+                                        else -> "秒"
+                                    }
                                     Text(
-                                        "${if (env.name == "hour") "小时" else "分钟"}：$error",
+                                        "$label：$error",
                                         Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                                         style = TextStyle(fontSize = 12.sp),
                                         color = Color(0xFFFF4A4A)

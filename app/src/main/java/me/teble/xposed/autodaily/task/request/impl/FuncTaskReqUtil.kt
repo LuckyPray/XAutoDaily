@@ -74,7 +74,10 @@ object FuncTaskReqUtil : ITaskReqUtil {
             }
             url.startsWith("xa://GroupSignInManager/signIn") -> {
                 val groupUin = paramMap["uin"]!!
-                groupSignInManager.syncSignIn(groupUin)
+                if (!groupSignInManager.syncSignIn(groupUin)) {
+                    message = "执行失败"
+                    resultCode = -1
+                }
             }
             url.startsWith("xa://PublicAccountManager/vipPublicAccountSignIn") -> {
                 publicAccountManager.vipPublicAccountSignIn()

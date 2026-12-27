@@ -68,6 +68,7 @@ object TaskUtil {
         } else {
             LogUtil.i("检测到任务中断，可能是执行过程中异常退出导致，从上次位置（index: ${status.reqCount}）执行继续执行")
         }
+        var executedAny = false
         for (cnt in 0 until repeatNum) {
             TaskRunControl.ensureActive()
             // 执行依赖任务
@@ -84,7 +85,7 @@ object TaskUtil {
                 if (task.cron != null && task.cron != "basic") {
                     val now = TimeUtil.getCNDate()
                     task.lastExecTime = now.format()
-                    val realCron = format(task.cron, null, env)
+                    val realCron = getRealCron(task)
                     val nextTime = CronPatternUtil.nextDateAfter(
                         TimeZone.getTimeZone("GMT+8"),
                         CronPattern(realCron),
@@ -106,8 +107,11 @@ object TaskUtil {
                 if (task.isBasic || task.isRelayTask) 0 else status.reqCount % requests.size
             for (i in startIdx until requests.size) {
                 TaskRunControl.ensureActive()
-                Thread.sleep((task.delay * 1000).toLong())
-                TaskRunControl.ensureActive()
+                if (executedAny && task.delay > 0) {
+                    Thread.sleep((task.delay * 1000).toLong())
+                    TaskRunControl.ensureActive()
+                }
+                executedAny = true
                 val response = taskReqUtil.executor(requests[i])
                 TaskRunControl.ensureActive()
                 val result = handleCallback(response, task, env)
@@ -136,7 +140,7 @@ object TaskUtil {
         if (task.cron != null && task.cron != "basic") {
             val now = TimeUtil.getCNDate()
             task.lastExecTime = now.format()
-            val realCron = format(task.cron, null, env)
+            val realCron = getRealCron(task)
             val nextTime = CronPatternUtil.nextDateAfter(
                 TimeZone.getTimeZone("GMT+8"),
                 CronPattern(realCron),
@@ -315,12 +319,19 @@ object TaskUtil {
             val confValue = getConfEnv(task.id, it.name)
             val defaultValue = format(it.default, env)
             when (it.name) {
-                "hour", "minute" -> {
+                SECOND_ENV_NAME, "hour", "minute" -> {
                     env[it.name] = confValue ?: defaultValue
                 }
             }
         }
-        return format(task.cron!!, null, env)
+        val formatted = format(task.cron!!, null, env)
+        if (task.isPreciseGroupSignTask()) {
+            val rawSecond = getConfEnv(task.id, SECOND_ENV_NAME)
+                ?.takeIf { it.isNotBlank() }
+                ?: env[SECOND_ENV_NAME]?.toString()?.takeIf { it.isNotBlank() }
+            return applySecondToCron(formatted, parseCronSecond(rawSecond))
+        }
+        return formatted
     }
 
     private fun getConfEnv(taskId: String, key: String): String? {

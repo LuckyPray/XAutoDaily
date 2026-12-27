@@ -423,6 +423,7 @@ dependencies {
     implementation(libs.provider)
 
     implementation(libs.androidx.navigation.compose)
+    testImplementation(libs.junit)
 }
 
 val adbExecutable: String = androidComponents.sdkComponents.adb.get().asFile.absolutePath

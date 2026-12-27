@@ -1,8 +1,15 @@
 package me.teble.xposed.autodaily.ui.scene
 
 import me.teble.xposed.autodaily.task.model.TaskEnv
+import me.teble.xposed.autodaily.task.util.SECOND_ENV_NAME
 import me.teble.xposed.autodaily.ui.dialog.parseSelectedIds
 import java.math.BigInteger
+
+internal data class TaskTimeSelection(
+    val hour: Int,
+    val minute: Int,
+    val second: Int? = null,
+)
 
 internal fun normalizeTaskEnvValue(env: TaskEnv, value: String): String =
     when (env.type) {
@@ -57,15 +64,24 @@ internal fun taskTime(
     envs: List<TaskEnv>,
     values: Map<String, String>,
     defaults: Map<String, String>
-): Pair<Int, Int>? {
+): TaskTimeSelection? {
     if (!listOf("hour", "minute").all { name -> envs.any { it.name == name && it.isEditable } }) {
         return null
     }
     val hour = values["hour"].orEmpty().ifEmpty { defaults["hour"].orEmpty() }.toIntOrNull()
     val minute = values["minute"].orEmpty().ifEmpty { defaults["minute"].orEmpty() }.toIntOrNull()
-    return if (hour != null && minute != null && hour in 0..23 && minute in 0..59) {
-        hour to minute
-    } else null
+    if (hour == null || minute == null || hour !in 0..23 || minute !in 0..59) {
+        return null
+    }
+    val hasEditableSecond = envs.any { it.name == SECOND_ENV_NAME && it.isEditable }
+    val second = if (hasEditableSecond) {
+        values[SECOND_ENV_NAME].orEmpty().ifEmpty { defaults[SECOND_ENV_NAME].orEmpty() }.toIntOrNull()
+            ?.takeIf { it in 0..59 }
+            ?: return null
+    } else {
+        null
+    }
+    return TaskTimeSelection(hour = hour, minute = minute, second = second)
 }
 
 internal fun applyTaskEnvSelection(

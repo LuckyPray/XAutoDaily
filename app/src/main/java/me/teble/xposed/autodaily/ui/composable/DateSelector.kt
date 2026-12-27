@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -53,6 +55,7 @@ import kotlin.math.abs
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 
 @Composable
@@ -60,6 +63,7 @@ fun DatePicker(
     modifier: Modifier = Modifier,
     hour: Int = 0,
     minute: Int = 0,
+    second: Int? = null,
     enabled: Boolean = true,
     onScrollingChanged: (Boolean) -> Unit = { },
     onScrollFinish: (time: Duration) -> Unit = { },
@@ -67,14 +71,29 @@ fun DatePicker(
 
     val currentOnScrollFinish by rememberUpdatedState(onScrollFinish)
     val currentOnScrollingChanged by rememberUpdatedState(onScrollingChanged)
-    var selectedTime by remember(hour, minute) {
-        mutableStateOf(hour.coerceIn(0, 23) to minute.coerceIn(0, 59))
+    var selectedTime by remember(hour, minute, second) {
+        mutableStateOf(
+            Triple(
+                hour.coerceIn(0, 23),
+                minute.coerceIn(0, 59),
+                (second ?: 0).coerceIn(0, 59),
+            )
+        )
     }
     var hourScrolling by remember { mutableStateOf(false) }
     var minuteScrolling by remember { mutableStateOf(false) }
+    var secondScrolling by remember { mutableStateOf(false) }
 
-    LaunchedEffect(hourScrolling, minuteScrolling) {
-        currentOnScrollingChanged(hourScrolling || minuteScrolling)
+    fun emitSelectedTime() {
+        currentOnScrollFinish(
+            selectedTime.first.hours +
+                selectedTime.second.minutes +
+                (if (second != null) selectedTime.third.seconds else Duration.ZERO)
+        )
+    }
+
+    LaunchedEffect(hourScrolling, minuteScrolling, secondScrolling) {
+        currentOnScrollingChanged(hourScrolling || minuteScrolling || secondScrolling)
     }
     DisposableEffect(Unit) {
         onDispose { currentOnScrollingChanged(false) }
@@ -85,69 +104,154 @@ fun DatePicker(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
-        Box(Modifier.weight(1f)) {
-            TextPicker(
-                count = 24,
-                startIndex = selectedTime.first,
-                enabled = enabled,
-                onScrollingChanged = { hourScrolling = it },
-                onScrollFinish = {
-                    selectedTime = it to selectedTime.second
-                    currentOnScrollFinish(selectedTime.first.hours + selectedTime.second.minutes)
-                },
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(vertical = 31.dp)
-            )
-
-            Text(
-                text = "时",
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 20.dp),
-                color = Color(0xFF4F5355),
-                style = TextStyle(
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 16.sp,
+        if (second == null) {
+            Box(Modifier.weight(1f)) {
+                TextPicker(
+                    count = 24,
+                    startIndex = selectedTime.first,
+                    enabled = enabled,
+                    onScrollingChanged = { hourScrolling = it },
+                    onScrollFinish = {
+                        selectedTime = selectedTime.copy(first = it)
+                        emitSelectedTime()
+                    },
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(vertical = 31.dp)
                 )
+
+                Text(
+                    text = "时",
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 20.dp),
+                    color = Color(0xFF4F5355),
+                    style = TextStyle(
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 16.sp,
+                    )
+                )
+            }
+            VerticalDivider(
+                color = colors.colorDialogDivider,
+                thickness = 2.dp,
+                modifier = Modifier
+                    .padding(vertical = 66.dp)
+                    .clip(SmootherShape(1.dp)),
+            )
+            Box(Modifier.weight(1f)) {
+                TextPicker(
+                    count = 60,
+                    startIndex = selectedTime.second,
+                    enabled = enabled,
+                    onScrollingChanged = { minuteScrolling = it },
+                    onScrollFinish = {
+                        selectedTime = selectedTime.copy(second = it)
+                        emitSelectedTime()
+                    },
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(vertical = 31.dp)
+                )
+                Text(
+                    text = "分",
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 20.dp),
+                    color = Color(0xFF4F5355),
+                    style = TextStyle(
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 16.sp,
+                    )
+                )
+            }
+        } else {
+            CompactWheelColumn(
+                count = 24,
+                value = selectedTime.first,
+                unit = "时",
+                enabled = enabled,
+                onWheelScrollingChanged = { hourScrolling = it },
+                onWheelScrollFinish = {
+                    selectedTime = selectedTime.copy(first = it)
+                    emitSelectedTime()
+                },
+            )
+            VerticalDivider(
+                color = colors.colorDialogDivider,
+                thickness = 2.dp,
+                modifier = Modifier
+                    .padding(vertical = 66.dp)
+                    .clip(SmootherShape(1.dp)),
+            )
+            CompactWheelColumn(
+                count = 60,
+                value = selectedTime.second,
+                unit = "分",
+                enabled = enabled,
+                onWheelScrollingChanged = { minuteScrolling = it },
+                onWheelScrollFinish = {
+                    selectedTime = selectedTime.copy(second = it)
+                    emitSelectedTime()
+                },
+            )
+            VerticalDivider(
+                color = colors.colorDialogDivider,
+                thickness = 2.dp,
+                modifier = Modifier
+                    .padding(vertical = 66.dp)
+                    .clip(SmootherShape(1.dp)),
+            )
+            CompactWheelColumn(
+                count = 60,
+                value = selectedTime.third,
+                unit = "秒",
+                enabled = enabled,
+                onWheelScrollingChanged = { secondScrolling = it },
+                onWheelScrollFinish = {
+                    selectedTime = selectedTime.copy(third = it)
+                    emitSelectedTime()
+                },
             )
         }
-        VerticalDivider(
-            color = colors.colorDialogDivider,
-            thickness = 2.dp,
-            modifier = Modifier
-                .padding(vertical = 66.dp)
-                .clip(SmootherShape(1.dp)),
-        )
-        Box(Modifier.weight(1f)) {
+    }
+}
+
+@Composable
+private fun RowScope.CompactWheelColumn(
+    count: Int,
+    value: Int,
+    unit: String,
+    enabled: Boolean,
+    onWheelScrollingChanged: (Boolean) -> Unit,
+    onWheelScrollFinish: (Int) -> Unit,
+) {
+    Box(Modifier.weight(1f)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.align(Alignment.Center),
+        ) {
             TextPicker(
-                count = 60,
-                startIndex = selectedTime.second,
+                count = count,
+                startIndex = value,
+                pickerWidth = 56.dp,
+                fontSize = 40.sp,
                 enabled = enabled,
-                onScrollingChanged = { minuteScrolling = it },
-                onScrollFinish = {
-                    selectedTime = selectedTime.first to it
-                    currentOnScrollFinish(selectedTime.first.hours + selectedTime.second.minutes)
-                },
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(vertical = 31.dp)
+                onScrollingChanged = onWheelScrollingChanged,
+                onScrollFinish = onWheelScrollFinish,
+                modifier = Modifier.padding(vertical = 31.dp)
             )
             Text(
-                text = "分",
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 20.dp),
+                text = unit,
+                modifier = Modifier.padding(start = 2.dp),
                 color = Color(0xFF4F5355),
                 style = TextStyle(
                     fontWeight = FontWeight.Normal,
-                    fontSize = 16.sp,
+                    fontSize = 14.sp,
                 )
             )
         }
     }
-
-
 }
 
 @Composable
@@ -156,6 +260,8 @@ internal fun TextPicker(
     startIndex: Int = 0,
     count: Int,
     itemHeight: Dp = 77.dp,
+    pickerWidth: Dp = 64.dp,
+    fontSize: TextUnit = 48.sp,
     visibleItemCount: Int = 3,
     enabled: Boolean = true,
     onScrollingChanged: (Boolean) -> Unit = { },
@@ -205,7 +311,7 @@ internal fun TextPicker(
     LazyColumn(
         modifier = modifier
             .height(itemHeight * visibleItemCount)
-            .width(64.dp),
+            .width(pickerWidth),
         state = state,
         userScrollEnabled = enabled,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -217,7 +323,8 @@ internal fun TextPicker(
             TextPickerItem(
                 isSelected = centeredIndex == index,
                 index = index % count,
-                itemHeight = itemHeight
+                itemHeight = itemHeight,
+                fontSize = fontSize,
             )
         }
     }
@@ -234,6 +341,7 @@ private fun TextPickerItem(
     isSelected: Boolean,
     index: Int,
     itemHeight: Dp,
+    fontSize: TextUnit = 48.sp,
 ) {
     val colors = colors
     val fontScale by animateFloatAsState(
@@ -272,7 +380,7 @@ private fun TextPickerItem(
                 textAlign = TextAlign.Center,
                 fontFamily = signFontFamily,
                 fontWeight = FontWeight(fontWeight),
-                fontSize = 48.sp
+                fontSize = fontSize
             )
         )
     }
