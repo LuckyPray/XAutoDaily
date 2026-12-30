@@ -6,7 +6,7 @@
 namespace xa::zygisk {
 
 constexpr uint32_t COMPANION_MAGIC = 0x58445A32u;  // "XDZ2"
-constexpr uint32_t COMPANION_VERSION = 2u;
+constexpr uint32_t COMPANION_VERSION = 3u;
 
 enum class ProcessRole : uint32_t {
     PAYLOAD = 1,
@@ -31,6 +31,8 @@ struct CompanionReply {
     CompanionStatus status = CompanionStatus::CONFIG_ERROR;
     int32_t sys_errno = 0;
     int apk_fd = -1;  // Owned by the caller when status == OK && role == PAYLOAD.
+    uint64_t apk_size = 0;
+    uint8_t apk_sha256[32] = {};
 };
 
 // The socket is borrowed. Neither function closes it.

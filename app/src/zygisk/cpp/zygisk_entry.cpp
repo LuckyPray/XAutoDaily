@@ -159,7 +159,8 @@ public:
         }
 
         if (role == ProcessRole::PAYLOAD) {
-            if (fstat(reply.apk_fd, &payload_stat_) != 0) {
+            if (fstat(reply.apk_fd, &payload_stat_) != 0 ||
+                static_cast<uint64_t>(payload_stat_.st_size) != reply.apk_size) {
                 LOGE("preAppSpecialize: companion payload stat failed (errno=%d)", errno);
                 close(reply.apk_fd);
                 api->setOption(::zygisk::DLCLOSE_MODULE_LIBRARY);
@@ -170,8 +171,14 @@ public:
             } else {
                 LOGW("preAppSpecialize: exemptFd unavailable or rejected (fd %d)", reply.apk_fd);
             }
+            payload_seal_ = {};
+            payload_seal_.version = PAYLOAD_SEAL_VERSION;
+            payload_seal_.flags = PAYLOAD_SEAL_FLAG_BOUND;
+            payload_seal_.apk_size = reply.apk_size;
+            memcpy(payload_seal_.apk_sha256, reply.apk_sha256, sizeof(payload_seal_.apk_sha256));
             apk_fd_ = reply.apk_fd;
         } else {
+            payload_seal_ = {};
             apk_fd_ = -1;
         }
 
@@ -213,9 +220,13 @@ public:
             return;
         }
 
-        PayloadSeal seal{};
-        if (!read_payload_seal(seal)) {
-            LOGE("postAppSpecialize: payload seal unbound or corrupted");
+        PayloadSeal seal = payload_seal_;
+        payload_seal_ = {};
+        if (seal.version != PAYLOAD_SEAL_VERSION ||
+            (seal.flags & PAYLOAD_SEAL_FLAG_BOUND) == 0 ||
+            seal.apk_size == 0 ||
+            seal.apk_size > APK_MAX_BYTES) {
+            LOGE("postAppSpecialize: companion payload seal missing or invalid");
             if (apk_fd >= 0) close(apk_fd);
             return;
         }
@@ -260,6 +271,7 @@ private:
     JNIEnv *env = nullptr;
     int apk_fd_ = -1;
     struct stat payload_stat_{};
+    PayloadSeal payload_seal_{};
     bool enabled_ = false;
     TargetProcessKind process_kind_ = TargetProcessKind::NONE;
     std::string process_name_;

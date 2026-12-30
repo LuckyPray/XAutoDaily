@@ -46,19 +46,24 @@ struct Response {
     uint32_t version = COMPANION_VERSION;
     uint32_t status = static_cast<uint32_t>(CompanionStatus::CONFIG_ERROR);
     int32_t sys_errno = 0;
+    uint64_t apk_size = 0;
+    uint8_t apk_sha256[32] = {};
 };
 
-static_assert(sizeof(Request) == 16 && sizeof(Response) == 16);
+static_assert(sizeof(Request) == 16 && sizeof(Response) == 56);
 
 struct VerifiedPayloadCache {
     std::mutex mutex;
     bool valid = false;
+    bool is_hot = false;
     std::string module_dir;
     dev_t dev = 0;
     ino_t ino = 0;
     off_t size = 0;
     time_t mtime_sec = 0;
     long mtime_nsec = 0;
+    struct stat sha_stat{};
+    struct stat so_stat{};
     uint8_t sha256[32] = {};
 };
 
@@ -69,16 +74,14 @@ VerifiedPayloadCache &verified_cache() {
 
 bool cache_matches_locked(const VerifiedPayloadCache &cache,
                           const CompanionConfig &config,
-                          const struct stat &st,
-                          const PayloadSeal &seal) {
+                          const struct stat &st) {
     return cache.valid &&
            cache.module_dir == config.module_dir &&
            cache.dev == st.st_dev &&
            cache.ino == st.st_ino &&
            cache.size == st.st_size &&
            cache.mtime_sec == st.st_mtim.tv_sec &&
-           cache.mtime_nsec == st.st_mtim.tv_nsec &&
-           digest_equals(cache.sha256, seal.apk_sha256);
+           cache.mtime_nsec == st.st_mtim.tv_nsec;
 }
 
 bool socket_timeout(int socket) {
@@ -214,6 +217,12 @@ bool marker_exists(const std::string &path, bool &exists) {
     return errno == ENOENT;
 }
 
+bool has_nonzero_digest(const uint8_t digest[32]) {
+    uint8_t or_val = 0;
+    for (size_t i = 0; i < 32; ++i) or_val |= digest[i];
+    return or_val != 0;
+}
+
 }  // namespace
 
 const char *companion_status_name(CompanionStatus status) {
@@ -235,10 +244,18 @@ bool handle_companion_request(int socket, const CompanionConfig &config) {
     Request request{};
     if (!read_exact(socket, &request, sizeof(request))) return false;
 
-    auto reply_status = [&](CompanionStatus status, int32_t sys_errno = 0, int fd = -1) {
+    auto reply_status = [&](CompanionStatus status,
+                            int32_t sys_errno = 0,
+                            int fd = -1,
+                            uint64_t apk_size = 0,
+                            const uint8_t apk_sha256[32] = nullptr) {
         Response response;
         response.status = static_cast<uint32_t>(status);
         response.sys_errno = sys_errno;
+        response.apk_size = apk_size;
+        if (apk_sha256 != nullptr) {
+            memcpy(response.apk_sha256, apk_sha256, sizeof(response.apk_sha256));
+        }
         return send_response(socket, response, fd);
     };
 
@@ -264,8 +281,8 @@ bool handle_companion_request(int socket, const CompanionConfig &config) {
         return reply_status(CompanionStatus::OK, 0);
     }
 
-    PayloadSeal seal{};
-    if (!read_payload_seal(seal)) {
+    PayloadSeal boot_seal{};
+    if (!read_payload_seal(boot_seal)) {
         return reply_status(CompanionStatus::SEAL_UNBOUND, EINVAL);
     }
 
@@ -282,7 +299,7 @@ bool handle_companion_request(int socket, const CompanionConfig &config) {
         return reply_status(CompanionStatus::PAYLOAD_INVALID, err);
     }
     if (!S_ISREG(st.st_mode) || st.st_size <= 0 ||
-        static_cast<uint64_t>(st.st_size) != seal.apk_size) {
+        static_cast<uint64_t>(st.st_size) > APK_MAX_BYTES) {
         VerifiedPayloadCache &cache = verified_cache();
         std::lock_guard<std::mutex> lock(cache.mutex);
         cache.valid = false;
@@ -292,31 +309,74 @@ bool handle_companion_request(int socket, const CompanionConfig &config) {
 
     VerifiedPayloadCache &cache = verified_cache();
     bool cache_hit = false;
+    bool cached_is_hot = false;
+    uint64_t approved_size = 0;
+    uint8_t approved_sha256[32] = {};
+    struct stat cached_sha_stat{};
+    struct stat cached_so_stat{};
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
-        cache_hit = cache_matches_locked(cache, config, st, seal);
+        if (cache_matches_locked(cache, config, st)) {
+            cache_hit = true;
+            cached_is_hot = cache.is_hot;
+            approved_size = static_cast<uint64_t>(cache.size);
+            cached_sha_stat = cache.sha_stat;
+            cached_so_stat = cache.so_stat;
+            memcpy(approved_sha256, cache.sha256, sizeof(approved_sha256));
+        }
+    }
+    if (cache_hit && cached_is_hot &&
+        !stat_matches_hot_payload(config.module_dir, cached_sha_stat, cached_so_stat)) {
+        cache_hit = false;
     }
 
     if (!cache_hit) {
+        bool verified = false;
+        bool is_hot = false;
         struct stat verified_st{};
-        if (!verify_payload_fd(fd, seal, &verified_st)) {
+        struct stat sha_st{};
+        struct stat so_st{};
+
+        if (static_cast<uint64_t>(st.st_size) == boot_seal.apk_size &&
+            verify_payload_fd(fd, boot_seal, &verified_st)) {
+            verified = true;
+            approved_size = boot_seal.apk_size;
+            memcpy(approved_sha256, boot_seal.apk_sha256, sizeof(approved_sha256));
+        } else {
+            uint8_t injector_hex[64];
+            PayloadSeal hot_seal{};
+            if (read_injector_seal(injector_hex) &&
+                verify_hot_payload(fd, config.module_dir, injector_hex, hot_seal,
+                                   &verified_st, &sha_st, &so_st)) {
+                verified = true;
+                is_hot = true;
+                approved_size = hot_seal.apk_size;
+                memcpy(approved_sha256, hot_seal.apk_sha256, sizeof(approved_sha256));
+            }
+        }
+
+        if (!verified) {
             std::lock_guard<std::mutex> lock(cache.mutex);
             cache.valid = false;
             close(fd);
             return reply_status(CompanionStatus::PAYLOAD_INVALID, EKEYREJECTED);
         }
+
         std::lock_guard<std::mutex> lock(cache.mutex);
         cache.valid = true;
+        cache.is_hot = is_hot;
         cache.module_dir = config.module_dir;
         cache.dev = verified_st.st_dev;
         cache.ino = verified_st.st_ino;
         cache.size = verified_st.st_size;
         cache.mtime_sec = verified_st.st_mtim.tv_sec;
         cache.mtime_nsec = verified_st.st_mtim.tv_nsec;
-        memcpy(cache.sha256, seal.apk_sha256, sizeof(cache.sha256));
+        cache.sha_stat = sha_st;
+        cache.so_stat = so_st;
+        memcpy(cache.sha256, approved_sha256, sizeof(cache.sha256));
     }
 
-    bool ok = reply_status(CompanionStatus::OK, 0, fd);
+    bool ok = reply_status(CompanionStatus::OK, 0, fd, approved_size, approved_sha256);
     int err = errno;
     close(fd);
     errno = err;
@@ -375,10 +435,14 @@ bool request_companion(int socket, ProcessRole role, CompanionReply &out) {
     if (fd < 0) return fail(EPROTO);
     struct stat st{};
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
-        static_cast<uint64_t>(st.st_size) > APK_MAX_BYTES) {
+        static_cast<uint64_t>(st.st_size) > APK_MAX_BYTES ||
+        response.apk_size != static_cast<uint64_t>(st.st_size) ||
+        !has_nonzero_digest(response.apk_sha256)) {
         return fail(EINVAL);
     }
     out.apk_fd = fd;
+    out.apk_size = response.apk_size;
+    memcpy(out.apk_sha256, response.apk_sha256, sizeof(out.apk_sha256));
     return true;
 }
 

@@ -69,14 +69,17 @@ jobs:
           expected_entries = {
               "module.prop",
               "customize.sh",
+              "hotinstall.sh",
               "META-INF/com/google/android/update-binary",
               "META-INF/com/google/android/updater-script",
               "zygisk/arm64-v8a.so",
               "xautodaily.apk",
+              "xautodaily.sha256",
           }
           lf_entries = [
               "module.prop",
               "customize.sh",
+              "hotinstall.sh",
               "META-INF/com/google/android/update-binary",
               "META-INF/com/google/android/updater-script",
           ]
@@ -99,6 +102,7 @@ jobs:
 
                   so_bytes = zf.read("zygisk/arm64-v8a.so")
                   apk_bytes = zf.read("xautodaily.apk")
+                  sha_sidecar = zf.read("xautodaily.sha256").decode("ascii")
 
                   assert b"XAD_SEAL_SLOT_V1" not in so_bytes, f"Unsealed slot left in {zip_path}"
                   bound_magic = b"XAD_SEAL_BOUNDV1"
@@ -114,6 +118,13 @@ jobs:
                   expected_sha = hashlib.sha256(apk_bytes).digest()
                   actual_sha = so_bytes[seal_off + 32 : seal_off + 64]
                   assert actual_sha == expected_sha, f"Seal SHA-256 mismatch in {zip_path}"
+                  assert sha_sidecar == expected_sha.hex(), f"xautodaily.sha256 mismatch in {zip_path}"
+
+                  assert b"XAD_INJ_SLOT_V1=" not in so_bytes, f"Unsealed injector slot left in {zip_path}"
+                  inj_matches = re.findall(rb"XAD_INJ_BOUNDV1=[0-9a-f]{64}", so_bytes)
+                  assert len(inj_matches) == 1, (
+                      f"Expected exactly 1 bound injector seal in {zip_path}, found {len(inj_matches)}"
+                  )
 
                   with tempfile.NamedTemporaryFile(suffix=".so") as tmp:
                       tmp.write(so_bytes)

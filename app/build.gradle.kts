@@ -465,7 +465,35 @@ fun findUniqueBytes(haystack: ByteArray, needle: ByteArray): Int {
     return found
 }
 
-fun sealZygiskInjector(soFile: File, apkFile: File): String {
+fun computeInjectorSha256(projectDir: File, ndkVersion: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update("XAD_INJ_INPUTS_V1\nndk=$ndkVersion\n".toByteArray(StandardCharsets.UTF_8))
+    val allowedExt = setOf("cpp", "h", "hpp", "S", "inc", "cmake")
+    val cppRoot = File(projectDir, "src/zygisk/cpp")
+    val inputs = mutableListOf<Pair<String, File>>()
+    cppRoot.walkTopDown()
+        .filter { it.isFile && (it.name == "CMakeLists.txt" || it.extension in allowedExt) }
+        .forEach { file ->
+            inputs.add("src/zygisk/cpp/${file.relativeTo(cppRoot).invariantSeparatorsPath}" to file)
+        }
+    val topCmake = File(projectDir, "src/main/cpp/CMakeLists.txt")
+    check(topCmake.isFile) { "Missing ${topCmake.absolutePath}" }
+    inputs.add("src/main/cpp/CMakeLists.txt" to topCmake)
+    inputs.sortBy { it.first }
+    check(inputs.size > 1) { "No Zygisk native inputs found under ${cppRoot.absolutePath}" }
+    inputs.forEach { (relPath, file) ->
+        val normalized = file.readText(StandardCharsets.UTF_8).replace("\r\n", "\n").toByteArray(StandardCharsets.UTF_8)
+        digest.update("$relPath\n${normalized.size}\n".toByteArray(StandardCharsets.UTF_8))
+        digest.update(normalized)
+        digest.update('\n'.code.toByte())
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+fun sealZygiskInjector(soFile: File, apkFile: File, injectorHex: String): String {
+    require(injectorHex.length == 64 && injectorHex.all { it in '0'..'9' || it in 'a'..'f' }) {
+        "Invalid injector SHA-256 hex: $injectorHex"
+    }
     val bytes = soFile.readBytes()
     val slotMagic = "XAD_SEAL_SLOT_V1".toByteArray(StandardCharsets.US_ASCII)
     val boundMagic = "XAD_SEAL_BOUNDV1".toByteArray(StandardCharsets.US_ASCII)
@@ -495,6 +523,15 @@ fun sealZygiskInjector(soFile: File, apkFile: File): String {
     buf.putInt(1)
     buf.putLong(apkSize)
     buf.put(apkDigest)
+
+    val injSlotMagic = ("XAD_INJ_SLOT_V1=" + "0".repeat(64)).toByteArray(StandardCharsets.US_ASCII)
+    val injBoundBytes = ("XAD_INJ_BOUNDV1=$injectorHex").toByteArray(StandardCharsets.US_ASCII)
+    require(injSlotMagic.size == 80 && injBoundBytes.size == 80)
+    val injOffset = findUniqueBytes(bytes, injSlotMagic)
+    check(injOffset % 8 == 0) { "InjectorSeal slot is not 8-byte aligned: offset=$injOffset" }
+    check(injOffset + 80 <= bytes.size) { "Truncated InjectorSeal slot at offset=$injOffset" }
+    System.arraycopy(injBoundBytes, 0, bytes, injOffset, injBoundBytes.size)
+
     soFile.writeBytes(bytes)
     return apkDigest.joinToString("") { "%02x".format(it) }
 }
@@ -557,9 +594,12 @@ androidComponents.onVariants(androidComponents.selector().withFlavor("loader" to
         group = "zygisk"
         dependsOn("externalNativeBuild$capitalized", "package$capitalized")
         inputs.dir(layout.projectDirectory.dir("src/main/zygisk-template"))
+        inputs.dir(layout.projectDirectory.dir("src/zygisk/cpp"))
+        inputs.file(layout.projectDirectory.file("src/main/cpp/CMakeLists.txt"))
         inputs.dir(payloadDirectory)
         inputs.property("versionName", appVerName)
         inputs.property("versionCode", appVerCode)
+        inputs.property("ndkVersion", project.android.ndkVersion)
         inputs.file(
             layout.buildDirectory.file("intermediates/cmake/${variant.name}/obj/arm64-v8a/libxa_zygisk.so"),
         ).withPathSensitivity(PathSensitivity.NAME_ONLY)
@@ -602,8 +642,15 @@ androidComponents.onVariants(androidComponents.selector().withFlavor("loader" to
             val stagedApk = File(outDir, "xautodaily.apk")
             payloadApk.copyTo(stagedApk, overwrite = true)
 
-            val sealHex = sealZygiskInjector(strippedSo, stagedApk)
-            logger.lifecycle("Zygisk sealed: xautodaily.apk={} bytes, sha256={}", stagedApk.length(), sealHex)
+            val injectorHex = computeInjectorSha256(layout.projectDirectory.asFile, activeNdkVersion)
+            val sealHex = sealZygiskInjector(strippedSo, stagedApk, injectorHex)
+            File(outDir, "xautodaily.sha256").writeText(sealHex, StandardCharsets.US_ASCII)
+            logger.lifecycle(
+                "Zygisk sealed: xautodaily.apk={} bytes, sha256={}, injector={}",
+                stagedApk.length(),
+                sealHex,
+                injectorHex,
+            )
         }
     }
 
