@@ -1,11 +1,11 @@
 package me.teble.xposed.autodaily.utils
 
 import android.util.Log
-import de.robv.android.xposed.XposedBridge
 import me.teble.xposed.autodaily.BuildConfig
 import me.teble.xposed.autodaily.hook.base.ProcUtil
 import me.teble.xposed.autodaily.hook.base.hostInit
 import me.teble.xposed.autodaily.hook.config.Config
+import me.teble.xposed.autodaily.hook.core.HookEngineManager
 import me.teble.xposed.autodaily.ui.ConfUnit
 import java.lang.Integer.min
 import java.time.LocalDateTime
@@ -37,8 +37,8 @@ object LogUtil {
             if (hostInit) {
                 FileUtil.appendLog("${LocalDateTime.now()} $pid $tagName: $str\n")
             }
-            if (toXposed) {
-                XposedBridge.log("$tagName : $str")
+            if (toXposed && HookEngineManager.isInitialized) {
+                HookEngineManager.engine.log(Log.INFO, tagName, str, e)
             } else {
                 f(tagName, str)
             }

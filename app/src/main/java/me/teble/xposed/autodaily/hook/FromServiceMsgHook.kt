@@ -1,12 +1,12 @@
 package me.teble.xposed.autodaily.hook
 
-import com.github.kyuubiran.ezxhelper.utils.findAllMethods
-import com.github.kyuubiran.ezxhelper.utils.hookAfter
 import com.tencent.qphone.base.remote.FromServiceMsg
 import com.tencent.qphone.base.remote.ToServiceMsg
 import me.teble.xposed.autodaily.hook.annotation.MethodHook
 import me.teble.xposed.autodaily.hook.base.BaseHook
 import me.teble.xposed.autodaily.hook.base.ProcUtil
+import me.teble.xposed.autodaily.hook.core.findAllMethods
+import me.teble.xposed.autodaily.hook.core.hookAfter
 import me.teble.xposed.autodaily.hook.utils.PendingResponses
 import me.teble.xposed.autodaily.hook.utils.QApplicationUtil
 import mqq.app.MainService

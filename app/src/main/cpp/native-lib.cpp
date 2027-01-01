@@ -60,7 +60,7 @@ EXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
     if (appInterface == nullptr) {
         env->ExceptionClear();
     }
-#if defined(NDEBUG) || defined(TEST_SIGNATURE)
+#if (defined(NDEBUG) && !defined(SKIP_SIGNATURE_VERIFY)) || defined(TEST_SIGNATURE)
     // 模块签名不正确拒绝加载 jni
     if (!checkSignature(env, appInterface != nullptr)) {
         return -2;

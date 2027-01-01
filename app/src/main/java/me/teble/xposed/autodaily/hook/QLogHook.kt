@@ -1,13 +1,13 @@
 package me.teble.xposed.autodaily.hook
 
 import android.util.Log
-import com.github.kyuubiran.ezxhelper.utils.findMethod
-import com.github.kyuubiran.ezxhelper.utils.hookReplace
 import kotlinx.collections.immutable.persistentSetOf
 import me.teble.xposed.autodaily.BuildConfig
 import me.teble.xposed.autodaily.config.QLog
 import me.teble.xposed.autodaily.hook.annotation.MethodHook
 import me.teble.xposed.autodaily.hook.base.BaseHook
+import me.teble.xposed.autodaily.hook.core.findMethod
+import me.teble.xposed.autodaily.hook.core.hookReplace
 
 class QLogHook : BaseHook() {
 

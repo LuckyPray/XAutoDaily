@@ -1,12 +1,12 @@
 package me.teble.xposed.autodaily.hook
 
-import com.github.kyuubiran.ezxhelper.utils.findMethod
-import com.github.kyuubiran.ezxhelper.utils.hookReplace
-import de.robv.android.xposed.XposedBridge
 import me.teble.xposed.autodaily.BuildConfig
 import me.teble.xposed.autodaily.hook.annotation.MethodHook
 import me.teble.xposed.autodaily.hook.base.BaseHook
 import me.teble.xposed.autodaily.hook.base.ProcUtil
+import me.teble.xposed.autodaily.hook.core.HookEngineManager
+import me.teble.xposed.autodaily.hook.core.findMethod
+import me.teble.xposed.autodaily.hook.core.hookReplace
 import mqq.app.MSFServlet
 import mqq.app.MainService
 import java.util.concurrent.atomic.AtomicInteger
@@ -32,7 +32,7 @@ class MainServiceHook: BaseHook() {
         }.hookReplace {
             val msfServlet = it.args[1] as MSFServlet
             if (!msfServlet::class.java.name.startsWith(BuildConfig.APPLICATION_ID)) {
-                XposedBridge.invokeOriginalMethod(it.method, it.thisObject, it.args)
+                HookEngineManager.engine.invokeOriginal(it.method, it.thisObject, it.args)
             }
 
             return@hookReplace Unit

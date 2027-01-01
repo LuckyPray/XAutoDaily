@@ -110,6 +110,31 @@
 }
 # Hook 混淆
 -keep public class me.teble.xposed.autodaily.hook.MainHook
+-keep public class me.teble.xposed.autodaily.hook.ModuleEntry
+-keep class me.teble.xposed.autodaily.hook.base.ModuleInfo {
+    public static java.lang.String modulePath;
+}
+-keep public class me.teble.xposed.autodaily.hook.loader.zygisk.ZygiskEntry {
+    *;
+}
+-keep public class me.teble.xposed.autodaily.hook.loader.zygisk.ZygiskHookBridge {
+    *;
+}
+-keep public class me.teble.xposed.autodaily.hook.loader.zygisk.ZygiskHookEngine {
+    *;
+}
+-keep class org.lsposed.hiddenapibypass.** {
+    *;
+}
+-keep class kotlinx.coroutines.Dispatchers {
+    public static kotlinx.coroutines.MainCoroutineDispatcher getMain();
+}
+-keep class kotlinx.coroutines.internal.MainDispatcherLoader {
+    *;
+}
+-keep class kotlinx.coroutines.android.AndroidDispatcherFactory {
+    *;
+}
 -keep class me.teble.xposed.autodaily.utils.LogUtil {
     *;
 }
@@ -131,6 +156,7 @@
 }
 -keep class com.tencent.mmkv.** { *; }
 -keep class io.luckypray.dexkit.** { *; }
+-keep class org.luckypray.dexkit.** { *; }
 # 插件代理混
 -keep class me.teble.xposed.autodaily.hook.function.proxy.* {
     <methods>;

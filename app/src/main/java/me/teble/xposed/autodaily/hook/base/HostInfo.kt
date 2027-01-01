@@ -18,3 +18,4 @@ val hostVersionCode by lazy { getAppVersionCode(hostContext, hostPackageName) }
 val hostVersionName by lazy { getAppVersionName(hostContext, hostProcessName) }
 
 val hostInit get() = ::hostApp.isInitialized
+val hostClassLoaderInit get() = ::hostClassLoader.isInitialized

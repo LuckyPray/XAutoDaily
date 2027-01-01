@@ -3,8 +3,10 @@ package me.teble.xposed.autodaily.hook
 import android.content.Context
 import android.util.Log
 import dalvik.system.BaseDexClassLoader
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
+import me.teble.xposed.autodaily.hook.core.Unhook
+import me.teble.xposed.autodaily.hook.core.hookAfter
+import me.teble.xposed.autodaily.hook.core.hookAllConstructorsAfter
+import me.teble.xposed.autodaily.hook.core.hookBefore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -12,8 +14,10 @@ internal object TinkerStartupHook {
 
     // 宿主桥接尚未安装，此阶段只能使用系统日志，不能触发 LogUtil 的业务依赖初始化。
     private const val TAG = "XALog"
-    private const val QFIX_APPLICATION_IMPL_PROXY =
-        "com.tencent.common.app.QFixApplicationImplProxy"
+    private val QFIX_APPLICATION_CLASSES = listOf(
+        "com.tencent.common.app.QFixApplicationImplProxy",
+        "com.tencent.common.app.QFixApplicationImpl",
+    )
 
     private val installed = AtomicBoolean(false)
 
@@ -29,11 +33,11 @@ internal object TinkerStartupHook {
         val completed = AtomicBoolean(false)
         val callingThread = AtomicReference<Thread?>()
         val capturedClassLoader = AtomicReference<ClassLoader?>()
-        val attachHook = AtomicReference<XC_MethodHook.Unhook?>()
-        val constructorHooks = AtomicReference<Set<XC_MethodHook.Unhook>?>()
+        val attachHooks = AtomicReference<List<Unhook>?>()
+        val constructorHooks = AtomicReference<List<Unhook>?>()
 
         fun cleanup() {
-            attachHook.getAndSet(null)?.unhook()
+            attachHooks.getAndSet(null)?.forEach { it.unhook() }
             constructorHooks.getAndSet(null)?.forEach { it.unhook() }
         }
 
@@ -56,45 +60,48 @@ internal object TinkerStartupHook {
         }
 
         try {
-            val proxyClass = initialClassLoader.loadClass(QFIX_APPLICATION_IMPL_PROXY)
-            val attachBaseContext =
-                proxyClass.getDeclaredMethod("attachBaseContext", Context::class.java)
+            val attachBaseContext = QFIX_APPLICATION_CLASSES.firstNotNullOfOrNull { className ->
+                runCatching {
+                    initialClassLoader.loadClass(className)
+                        .getDeclaredMethod("attachBaseContext", Context::class.java)
+                }.getOrNull()
+            }
+            if (attachBaseContext == null) {
+                complete(initialClassLoader)
+                return
+            }
 
-            attachHook.set(XposedBridge.hookMethod(attachBaseContext, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    callingThread.set(Thread.currentThread())
-                }
-
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    complete(capturedClassLoader.get() ?: initialClassLoader)
-                }
-            }))
+            val beforeHook = attachBaseContext.hookBefore {
+                callingThread.set(Thread.currentThread())
+            }
+            val afterHook = attachBaseContext.hookAfter { param ->
+                val fallbackLoader =
+                    (param.args.getOrNull(0) as? Context)?.classLoader ?: initialClassLoader
+                complete(capturedClassLoader.get() ?: fallbackLoader)
+            }
+            attachHooks.set(listOf(beforeHook, afterHook))
+            if (beforeHook === Unhook.NOOP || afterHook === Unhook.NOOP) {
+                Log.w(TAG, "Tinker attachBaseContext hook unavailable, using initial class loader")
+                complete(initialClassLoader)
+                return
+            }
 
             constructorHooks.set(
-                XposedBridge.hookAllConstructors(
-                    BaseDexClassLoader::class.java,
-                    object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            if (callingThread.get() !== Thread.currentThread()) {
-                                return
-                            }
+                BaseDexClassLoader::class.java.hookAllConstructorsAfter { param ->
+                    if (callingThread.get() !== Thread.currentThread()) {
+                        return@hookAllConstructorsAfter
+                    }
 
-                            val classLoader = param.thisObject as ClassLoader
-                            if (!isTinkerClassLoader(classLoader, hostPackageName)) {
-                                return
-                            }
+                    val classLoader = param.thisObject as ClassLoader
+                    if (!isTinkerClassLoader(classLoader, hostPackageName)) {
+                        return@hookAllConstructorsAfter
+                    }
 
-                            if (capturedClassLoader.compareAndSet(null, classLoader)) {
-                                Log.i(TAG, "Captured Tinker class loader: $classLoader")
-                            }
-                        }
-                    },
-                ),
+                    if (capturedClassLoader.compareAndSet(null, classLoader)) {
+                        Log.i(TAG, "Captured Tinker class loader: $classLoader")
+                    }
+                },
             )
-        } catch (e: ClassNotFoundException) {
-            complete(initialClassLoader)
-        } catch (e: NoSuchMethodException) {
-            complete(initialClassLoader)
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to install Tinker startup hook, using initial class loader", e)
             complete(initialClassLoader)

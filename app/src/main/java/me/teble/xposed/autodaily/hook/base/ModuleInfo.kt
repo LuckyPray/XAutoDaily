@@ -1,12 +1,11 @@
 @file:JvmName("ModuleInfo")
 package me.teble.xposed.autodaily.hook.base
 
-import android.content.res.XModuleResources
-import me.teble.xposed.autodaily.hook.MainHook
+import me.teble.xposed.autodaily.hook.ModuleEntry
 
-lateinit var modulePath: String
-lateinit var moduleRes: XModuleResources
+@JvmField
+var modulePath: String = ""
 
-val moduleClassLoader: ClassLoader = MainHook::class.java.classLoader!!
+val moduleClassLoader: ClassLoader = ModuleEntry::class.java.classLoader!!
 @Volatile
 var moduleLoadInit = false

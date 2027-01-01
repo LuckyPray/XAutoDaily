@@ -7,19 +7,10 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.res.XModuleResources
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
-import com.github.kyuubiran.ezxhelper.init.EzXHelperInit
-import com.github.kyuubiran.ezxhelper.utils.emptyParam
-import com.github.kyuubiran.ezxhelper.utils.findMethod
-import com.github.kyuubiran.ezxhelper.utils.hookAfter
-import com.github.kyuubiran.ezxhelper.utils.hookBefore
-import de.robv.android.xposed.IXposedHookLoadPackage
-import de.robv.android.xposed.IXposedHookZygoteInit
-import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam
 import kotlinx.collections.immutable.PersistentSet
 import kotlinx.collections.immutable.persistentSetOf
 import me.teble.xposed.autodaily.BuildConfig
@@ -27,13 +18,13 @@ import me.teble.xposed.autodaily.R
 import me.teble.xposed.autodaily.config.BaseApplicationImpl
 import me.teble.xposed.autodaily.config.DataMigrationService
 import me.teble.xposed.autodaily.config.NewRuntime
-import me.teble.xposed.autodaily.config.PACKAGE_NAME_SELF
 import me.teble.xposed.autodaily.hook.base.BaseHook
 import me.teble.xposed.autodaily.hook.base.ProcUtil
 import me.teble.xposed.autodaily.hook.base.clearClassCache
 import me.teble.xposed.autodaily.hook.base.hostApp
 import me.teble.xposed.autodaily.hook.base.hostAppName
 import me.teble.xposed.autodaily.hook.base.hostClassLoader
+import me.teble.xposed.autodaily.hook.base.hostClassLoaderInit
 import me.teble.xposed.autodaily.hook.base.hostContext
 import me.teble.xposed.autodaily.hook.base.hostInit
 import me.teble.xposed.autodaily.hook.base.hostPackageName
@@ -44,10 +35,15 @@ import me.teble.xposed.autodaily.hook.base.injectClassLoader
 import me.teble.xposed.autodaily.hook.base.load
 import me.teble.xposed.autodaily.hook.base.moduleLoadInit
 import me.teble.xposed.autodaily.hook.base.modulePath
-import me.teble.xposed.autodaily.hook.base.moduleRes
 import me.teble.xposed.autodaily.hook.config.Config
 import me.teble.xposed.autodaily.hook.config.Config.confuseInfo
 import me.teble.xposed.autodaily.hook.config.Config.hooksVersion
+import me.teble.xposed.autodaily.hook.core.HookEngineManager
+import me.teble.xposed.autodaily.hook.core.HookFramework
+import me.teble.xposed.autodaily.hook.core.emptyParam
+import me.teble.xposed.autodaily.hook.core.findMethod
+import me.teble.xposed.autodaily.hook.core.hookAfter
+import me.teble.xposed.autodaily.hook.core.hookBefore
 import me.teble.xposed.autodaily.hook.enums.QQTypeEnum
 import me.teble.xposed.autodaily.hook.inject.ServletPool
 import me.teble.xposed.autodaily.hook.proxy.ProxyManager
@@ -62,13 +58,12 @@ import me.teble.xposed.autodaily.utils.TaskExecutor.CORE_SERVICE_TOAST_FLAG
 import me.teble.xposed.autodaily.utils.getArtApexVersion
 import me.teble.xposed.autodaily.utils.getModulePath
 import me.teble.xposed.autodaily.utils.new
+import org.lsposed.hiddenapibypass.HiddenApiBypass
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.enums.StringMatchType
 import java.lang.reflect.Method
 
-class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
-
-//    private lateinit var subHookClasses: Set<String>
+object ModuleEntry {
 
     private val subHookClasses: PersistentSet<Class<out BaseHook>> = persistentSetOf(
         FromServiceMsgHook::class.java,
@@ -79,42 +74,56 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         ToServiceMsgHook::class.java,
         BugHook::class.java,
     )
-    private lateinit var mLoadPackageParam: LoadPackageParam
-    private lateinit var mStartupParam: IXposedHookZygoteInit.StartupParam
     private var dexIsInit = false
     private var baseApplicationOnCreateHookInstalled = false
+    private var hookIsInit: Boolean = false
 
-    override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
-        mStartupParam = startupParam
-        modulePath = startupParam.modulePath
-        moduleRes = XModuleResources.createInstance(modulePath, null)
-        EzXHelperInit.initZygote(startupParam)
+    fun handleLoadHost(
+        packageName: String,
+        processName: String,
+        classLoader: ClassLoader,
+        modPath: String,
+    ) {
+        if (!QQTypeEnum.contain(packageName)) return
+        if (modPath.isNotEmpty()) {
+            modulePath = modPath
+        }
+        hostPackageName = packageName
+        hostProcessName = processName
+        hostClassLoader = classLoader
+        TinkerStartupHook.initializeBeforeAppCreate(
+            classLoader,
+            packageName,
+            ::initializeAfterTinkerApplied,
+        )
     }
 
-    override fun handleLoadPackage(loadPackageParam: LoadPackageParam) {
-        mLoadPackageParam = loadPackageParam
-        val packageName = loadPackageParam.packageName
-        when {
-            packageName == PACKAGE_NAME_SELF -> {
-                ModuleHook.hookSelf()
-            }
-
-            QQTypeEnum.contain(packageName) -> {
-                EzXHelperInit.initHandleLoadPackage(mLoadPackageParam)
-                EzXHelperInit.setLogTag("XALog")
-                EzXHelperInit.setToastTag("XALog")
-            }
+    /**
+     * 安全兜底：若启动阶段对 LoadedApk / Tinker / BaseApplicationImpl.onCreate 的 Hook
+     * 被 AOT 内联或未能触发，在 Instrumentation.callApplicationOnCreate 前补齐宿主初始化。
+     */
+    fun ensureHostInitialized(
+        application: Application,
+        packageName: String,
+        processName: String,
+        modPath: String,
+    ) {
+        if (!QQTypeEnum.contain(packageName)) return
+        if (hostInit) return
+        if (modPath.isNotEmpty()) {
+            modulePath = modPath
         }
+        hostPackageName = packageName
+        hostProcessName = processName
+        val appLoader = application.classLoader ?: ClassLoader.getSystemClassLoader()
+        updateHostClassLoader(appLoader)
+        Log.i("XALog", "ensureHostInitialized fallback triggered for $processName")
+        initializeHost(application)
+    }
 
-        if (QQTypeEnum.contain(loadPackageParam.packageName)) {
-            hostPackageName = loadPackageParam.packageName
-            hostProcessName = loadPackageParam.processName
-            hostClassLoader = loadPackageParam.classLoader
-            TinkerStartupHook.initializeBeforeAppCreate(
-                loadPackageParam.classLoader,
-                loadPackageParam.packageName,
-                ::initializeAfterTinkerApplied,
-            )
+    fun onHostApplicationCreated() {
+        if (hostInit && ProcUtil.isMain) {
+            HostDaemonClient.start()
         }
     }
 
@@ -125,7 +134,7 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }
 
         val baseApplicationClass = runtimeClassLoader.loadClass(BaseApplicationImpl)
-        val onCreate = findMethod(baseApplicationClass) {
+        val onCreate = findMethod(baseApplicationClass, findSuper = true) {
             name == "onCreate" && emptyParam
         }
         onCreate.hookBefore {
@@ -138,33 +147,37 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             initializeHost(application)
         }
         onCreate.hookAfter {
-            if (ProcUtil.isMain) HostDaemonClient.start()
+            onHostApplicationCreated()
         }
         baseApplicationOnCreateHookInstalled = true
     }
 
     private fun updateHostClassLoader(classLoader: ClassLoader) {
-        val changed = hostClassLoader !== classLoader
+        val changed = !hostClassLoaderInit || hostClassLoader !== classLoader
         hostClassLoader = classLoader
         // 先建立宿主委托，再初始化缓存、日志和进程工具，避免 R8 合并的 lambda 提前解析宿主类。
         injectClassLoader()
         if (changed) {
             clearClassCache()
         }
-        EzXHelperInit.setEzClassLoader(classLoader)
         if (changed) {
             Log.i("XALog", "Host class loader updated: $classLoader")
         }
     }
 
     private fun initializeHost(application: Application) {
+        if (hostInit) return
         runCatching {
             hostApp = application
-            EzXHelperInit.initAppContext(application)
+            if (HookEngineManager.engine.frameworkName != HookFramework.ZYGISK) {
+                runCatching { HiddenApiBypass.addHiddenApiExemptions("L") }
+            }
+            HookEngineManager.engine.onApplicationCreate()
             if (ProcUtil.isMain) {
                 // 初始化 MMKV。
                 Config.init()
                 LogUtil.i("""
+                    loader mode: ${HookEngineManager.engine.frameworkName}
                     android version: ${Build.VERSION.RELEASE}(${Build.VERSION.SDK_INT})
                     art version: ${getArtApexVersion(hostApp)}
                     qq version: ${hostAppName}-$hostVersionName($hostVersionCode)
@@ -188,8 +201,6 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
             Log.e("XALog", it.stackTraceToString())
         }
     }
-
-    private var hookIsInit: Boolean = false
 
     private fun toolsHook() {
         val cmdClass = load(DataMigrationService) ?: return
@@ -280,7 +291,7 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val method = cKernelInitTask.declaredMethods.first {
             it.returnType == Void.TYPE &&
                 it.parameterTypes.size == 1 && it.parameterTypes[0] == Context::class.java
-        } ?: throw NoSuchMethodException("KernelInitTask.run(Context)")
+        }
         method.isAccessible = true
         return method
     }
@@ -363,8 +374,11 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         val info = needLocateClasses.associateWith { confuseInfo[it]!! }
         var locateNum = 0
         try {
-            DexKitBridge.create(hostApp.classLoader, false)?.use { bridge ->
-                bridge.batchFindClassUsingStrings {
+            val bridge = runCatching { DexKitBridge.create(hostClassLoader, false) }
+                .getOrNull()
+                ?: DexKitBridge.create(hostApp.classLoader, false)
+            bridge.use { b ->
+                b.batchFindClassUsingStrings {
                     info.forEach { (key, valueSet) ->
                         addSearchGroup(key, valueSet.toList(), StringMatchType.SimilarRegex)
                     }

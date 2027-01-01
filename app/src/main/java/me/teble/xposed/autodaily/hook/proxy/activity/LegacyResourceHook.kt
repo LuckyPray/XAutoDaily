@@ -1,7 +1,7 @@
 package me.teble.xposed.autodaily.hook.proxy.activity
 
 import android.content.res.Resources
-import com.github.kyuubiran.ezxhelper.utils.hookBefore
+import me.teble.xposed.autodaily.hook.core.hookBefore
 import me.teble.xposed.autodaily.utils.LogUtil
 
 internal object LegacyResourceHook {
