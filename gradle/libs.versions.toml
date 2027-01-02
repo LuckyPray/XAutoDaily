@@ -1,7 +1,7 @@
 [versions]
 # 依赖版本号
 activityCompose = "1.10.1"
-agp = "8.9.2"
+agp = "8.13.2"
 ahoCorasickDoubleArrayTrie = "1.2.3"
 annotation = "1.9.1"
 apiVersion = "13.1.5"
@@ -13,7 +13,7 @@ flatbuffersJava = "23.5.26"
 hiddenapibypass = "6.1"
 kaml = "0.77.1"
 hutoolCore = "5.8.37"
-kotlin = "2.1.20"
+kotlin = "2.3.21"
 compose = "1.8.0"
 kotlinxCollectionsImmutable = "0.3.8"
 kotlinxCoroutines = "1.10.1"
@@ -33,11 +33,12 @@ browser = "1.8.0"
 licenses = "5.0.0"
 
 # @keep
-compileSdk = "36"
+compileSdk = "37"
 minSdk = "24"
-targetSdk = "36"
-buildTool = "36.0.0"
-ndk = "27.0.12077973"
+targetSdk = "37"
+buildTool = "37.0.0"
+ndk = "27.2.12479018"
+cmake = "3.31.6"
 jvm-target = "21"
 
 

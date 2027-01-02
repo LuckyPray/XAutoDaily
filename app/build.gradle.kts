@@ -7,7 +7,6 @@ import com.cmgapps.license.AndroidLicensesTask
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import org.gradle.internal.os.OperatingSystem
-import org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag
 import java.nio.file.Paths
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -65,16 +64,11 @@ licenses {
 
 composeCompiler {
     includeSourceInformation = true
-
-    featureFlags = setOf(
-        ComposeFeatureFlag.StrongSkipping.disabled(),
-        ComposeFeatureFlag.OptimizeNonSkippingGroups
-    )
 }
 
 android {
     namespace = "me.teble.xposed.autodaily"
-    compileSdk = libs.versions.compileSdk.get().toInt()
+    compileSdk { version = release(libs.versions.compileSdk.get().toInt()) { minorApiLevel = 0 } }
     buildToolsVersion = libs.versions.buildTool.get()
     ndkVersion = libs.versions.ndk.get()
 
@@ -241,15 +235,6 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
 
-    kotlinOptions {
-        freeCompilerArgs = listOf(
-            "-Xno-param-assertions",
-            "-Xno-call-assertions",
-            "-Xno-receiver-assertions",
-            "-opt-in=kotlin.RequiresOptIn",
-        )
-    }
-
     lint {
         abortOnError = false
     }
@@ -264,7 +249,7 @@ android {
     externalNativeBuild {
         cmake {
             path("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1+"
+            version = libs.versions.cmake.get()
         }
     }
     packaging {
@@ -285,10 +270,14 @@ android {
 
 kotlin {
     jvmToolchain(libs.versions.jvm.target.get().toInt())
-    sourceSets.all {
-        languageSettings {
-            enableLanguageFeature("ContextParameters")
-        }
+    compilerOptions {
+        freeCompilerArgs.addAll(
+            "-Xno-param-assertions",
+            "-Xno-call-assertions",
+            "-Xno-receiver-assertions",
+            "-opt-in=kotlin.RequiresOptIn",
+            "-Xcontext-parameters",
+        )
     }
 }
 
