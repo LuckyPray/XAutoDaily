@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.agoines.system"
-    compileSdk = libs.versions.compileSdk.get().toInt()
+    compileSdk { version = release(libs.versions.compileSdk.get().toInt()) { minorApiLevel = 0 } }
     buildToolsVersion = libs.versions.buildTool.get()
 
     defaultConfig {
@@ -32,10 +32,8 @@ android {
 
 kotlin {
     jvmToolchain(libs.versions.jvm.target.get().toInt())
-    sourceSets.all {
-        languageSettings {
-            enableLanguageFeature("ContextParameters")
-        }
+    compilerOptions {
+        freeCompilerArgs.add("-Xcontext-parameters")
     }
 }
 

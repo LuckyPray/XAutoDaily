@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.tencent.mmkv"
-    compileSdk = libs.versions.compileSdk.get().toInt()
+    compileSdk { version = release(libs.versions.compileSdk.get().toInt()) { minorApiLevel = 0 } }
     buildToolsVersion = libs.versions.buildTool.get()
     buildFeatures {
         buildConfig = true
